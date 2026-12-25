@@ -144,3 +144,12 @@ test("a late job can't overwrite a newer paper", { skip }, async () => {
   assert.equal(calls, 2);
   await worker.close();
 });
+
+test("an assignment that can't be queued is marked failed", { skip }, async (t) => {
+  t.mock.method(queue.paperQueue, "add", async () => {
+    throw new Error("Redis is down");
+  });
+  const title = `Unqueued ${randomUUID()}`;
+  assert.equal((await call("POST", "/assignments", { ...input, title })).status, 500);
+  assert.equal((await Assignment.findOne({ title }).lean())?.status, "failed");
+});
