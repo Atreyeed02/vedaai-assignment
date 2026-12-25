@@ -17,6 +17,7 @@ import {
   startJob,
 } from "@/lib/paper-state";
 import { socket } from "@/lib/socket";
+import { useSlow, WAKING_MESSAGE } from "@/lib/use-slow";
 
 // DIFFICULTY BADGE
 const getDifficultyBadge = (difficulty: string) => {
@@ -73,6 +74,8 @@ function PaperView() {
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [connection, setConnection] = useState<"ok" | "reconnecting" | "missing">("ok");
+  // status is null until the server's first answer.
+  const waking = useSlow(assignmentId !== null && status === null && connection !== "missing");
   const working = assignmentId !== null && !finished && connection !== "missing";
 
   // LIVE STATUS
@@ -224,7 +227,10 @@ function PaperView() {
       </button>
     </div>
   )}
-  {connection === "reconnecting" && !finished && (
+  {waking && (
+    <p role="status" className="mt-2 text-amber-400">{WAKING_MESSAGE}</p>
+  )}
+  {connection === "reconnecting" && !finished && !waking && (
     <p className="mt-2 text-amber-400">Reconnecting...</p>
   )}
   {notice && <p className="mt-2 text-red-400">{notice}</p>}

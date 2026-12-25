@@ -13,6 +13,7 @@ import QuestionBuilder from "@/components/assignment/question-builder";
 
 import { useAssignmentStore } from "@/store/assignment-store";
 import { api } from "@/lib/api";
+import { useSlow, WAKING_MESSAGE } from "@/lib/use-slow";
 
 import {
   ArrowLeft,
@@ -35,6 +36,7 @@ export default function CreateAssignment() {
   const [darkMode, setDarkMode] = useState(true);
   const [currentStep, setCurrentStep] = useState(0);
   const [publishing, setPublishing] = useState(false);
+  const waking = useSlow(publishing);
 
   // Zustand Store
   const {
@@ -362,6 +364,11 @@ export default function CreateAssignment() {
               </button>
             )}
           </div>
+          {waking && (
+            <p role="status" className="max-w-5xl mx-auto mt-4 text-right text-sm text-amber-400">
+              {WAKING_MESSAGE}
+            </p>
+          )}
         </main>
 
         {/* Mobile Nav */}
