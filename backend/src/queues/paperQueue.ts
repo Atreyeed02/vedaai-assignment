@@ -1,4 +1,3 @@
-import { randomUUID } from "crypto";
 import { JobsOptions, Queue } from "bullmq";
 
 import { redisConnection } from "../redis";
@@ -18,11 +17,10 @@ export const paperQueue = new Queue<PaperJobData>(QUEUE_NAME, {
   connection: redisConnection,
 });
 
-export function enqueuePaper(assignmentId: string) {
-  // A random id, because knowing a job id is enough to read its paper.
+export function enqueuePaper(assignmentId: string, jobId: string) {
   return paperQueue.add(
     "generate-paper",
     { assignmentId },
-    { ...JOB_OPTIONS, jobId: randomUUID() }
+    { ...JOB_OPTIONS, jobId }
   );
 }

@@ -1,6 +1,8 @@
+import { randomUUID } from "crypto";
 import express from "express";
 
 import { generationLimit } from "../middleware/generationLimit";
+import Assignment from "../models/Assignment";
 import { enqueuePaper, paperQueue } from "../queues/paperQueue";
 
 const router = express.Router();
@@ -28,8 +30,11 @@ router.post("/regenerate", generationLimit, async (req, res) => {
       res.status(404).json({ success: false, message: "Job not found" });
       return;
     }
-    const job = await enqueuePaper(previous.data.assignmentId);
-    res.json({ success: true, jobId: job.id });
+    const { assignmentId } = previous.data;
+    const jobId = randomUUID();
+    await Assignment.updateOne({ _id: assignmentId }, { currentJobId: jobId, status: "queued" });
+    await enqueuePaper(assignmentId, jobId);
+    res.json({ success: true, jobId });
   } catch (error) {
     console.error("Failed to regenerate paper:", error);
     res.status(500).json({ success: false, message: "Failed to regenerate paper" });

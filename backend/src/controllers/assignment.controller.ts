@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { Request, Response } from "express";
 import Assignment from "../models/Assignment";
 import { assignmentInputSchema } from "../ai/paperSchema";
@@ -19,13 +20,15 @@ export const createAssignment = async (
   }
 
   try {
-    const assignment = await Assignment.create(input.data);
-    const job = await enqueuePaper(String(assignment._id));
+    // Random, because knowing a job id is enough to watch that job.
+    const jobId = randomUUID();
+    const assignment = await Assignment.create({ ...input.data, currentJobId: jobId });
+    await enqueuePaper(assignment._id, jobId);
 
     res.status(201).json({
       success: true,
       data: assignment,
-      jobId: job.id,
+      jobId,
     });
   } catch (error) {
     console.error("Failed to create assignment:", error);

@@ -12,7 +12,8 @@ export type AssignmentUpdate = {
 
 export type Deps = {
   load(assignmentId: string): Promise<PaperRequest | null>;
-  save(assignmentId: string, update: AssignmentUpdate): Promise<void>;
+  /** False means this job is outdated: a newer one owns the assignment. */
+  save(assignmentId: string, jobId: string, update: AssignmentUpdate): Promise<boolean>;
   generate(request: PaperRequest): Promise<Paper>;
   publish(event: PaperEvent): Promise<void>;
 };
@@ -20,18 +21,20 @@ export type Deps = {
 /** One attempt at one job. Throwing tells BullMQ to retry, or to give up. */
 export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
   const { assignmentId } = job.data;
-  const event = { jobId: String(job.id), assignmentId };
+  const jobId = String(job.id);
+  const event = { jobId, assignmentId };
 
   try {
     const request = await deps.load(assignmentId);
     if (!request) throw new PermanentGenerationError("Assignment not found");
 
-    await deps.save(assignmentId, { status: "generating" });
+    // Stops an outdated job before it pays for a paper nobody will see.
+    if (!(await deps.save(assignmentId, jobId, { status: "generating" }))) return;
     await deps.publish({ ...event, status: "generating" });
 
     const paper = await deps.generate(request);
 
-    await deps.save(assignmentId, { status: "completed", generatedPaper: paper });
+    if (!(await deps.save(assignmentId, jobId, { status: "completed", generatedPaper: paper }))) return;
     await deps.publish({ ...event, status: "completed", paper });
     return { paper };
   } catch (error) {
@@ -42,8 +45,9 @@ export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
 
     console.error(`Job ${job.id}, attempt ${job.attemptsMade + 1}: ${status}`, error);
     try {
-      await deps.save(assignmentId, { status });
-      await deps.publish({ ...event, status });
+      if (await deps.save(assignmentId, jobId, { status })) {
+        await deps.publish({ ...event, status });
+      }
     } catch (reportError) {
       // Must not replace the original error, which decides the retry.
       console.error(`Job ${job.id}: could not record "${status}"`, reportError);

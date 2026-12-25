@@ -13,6 +13,7 @@ import mongoose from "mongoose";
 import type AssignmentModel from "../src/models/Assignment";
 import type * as PaperQueue from "../src/queues/paperQueue";
 import type * as PaperWorker from "../src/workers/paperWorker";
+import type { Paper } from "../src/ai/paperSchema";
 import { goodPaper, request } from "./support";
 
 const skip =
@@ -57,6 +58,13 @@ after(async () => {
   await queue.paperQueue.close();
   (await import("../src/redis")).redisConnection.disconnect();
 });
+
+const paperTitled = (title: string) => {
+  const paper = goodPaper();
+  paper.sections[0].title = title;
+  return paper;
+};
+const reload = async (id: unknown) => (await Assignment.findById(String(id)).lean())!;
 
 const input = { ...request, dueDate: "2027-01-10" };
 
@@ -106,4 +114,33 @@ test("a paper still loads after its queue job is deleted", { skip }, async () =>
   assert.deepEqual(loaded.body.data.paper, goodPaper());
 
   assert.equal((await call("GET", `/assignments/${randomUUID()}`)).status, 404);
+});
+
+test("a late job can't overwrite a newer paper", { skip }, async () => {
+  const doc = await Assignment.create({ ...input, currentJobId: "old" });
+  const assignmentId = String(doc._id);
+  let finishOld!: (paper: Paper) => void;
+  let calls = 0;
+  const worker = startPaperWorker(() => {
+    calls++;
+    return calls === 1
+      ? new Promise<Paper>((resolve) => (finishOld = resolve))
+      : Promise.resolve(paperTitled("new"));
+  });
+
+  const old = await queue.paperQueue.add("generate-paper", { assignmentId }, { jobId: "old" });
+  await until("the old job is generating", async () => calls === 1);
+  await Assignment.updateOne({ _id: assignmentId }, { currentJobId: "new" });
+  await queue.paperQueue.add("generate-paper", { assignmentId }, { jobId: "new" });
+  await until("the new paper is saved", async () => (await reload(assignmentId)).status === "completed");
+
+  finishOld(paperTitled("old"));
+  await until("the old job ends", async () => (await old.getState()) === "completed");
+  assert.equal((await reload(assignmentId)).generatedPaper.sections[0].title, "new");
+
+  // An outdated job that has not started yet must not pay for a paper at all.
+  const outdated = await queue.paperQueue.add("generate-paper", { assignmentId }, { jobId: "older" });
+  await until("the outdated job ends", async () => (await outdated.getState()) === "completed");
+  assert.equal(calls, 2);
+  await worker.close();
 });

@@ -62,7 +62,7 @@ async function run(outcomes: (Paper | Error)[]) {
     (job) =>
       processPaperJob(job, {
         load: async () => request,
-        save: async (_id, update) => void saved.push(update),
+        save: async (_id, _jobId, update) => saved.push(update) > 0,
         generate: async () => {
           const outcome = outcomes[calls++];
           if (outcome instanceof Error) throw outcome;

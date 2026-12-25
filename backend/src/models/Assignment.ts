@@ -48,6 +48,9 @@ const AssignmentSchema = new mongoose.Schema(
       default: "queued",
     },
 
+    // The newest job. Older ones may still be running, but can't save.
+    currentJobId: String,
+
     generatedPaper: {
       type: mongoose.Schema.Types.Mixed,
     },
