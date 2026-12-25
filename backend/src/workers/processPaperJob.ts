@@ -46,7 +46,6 @@ export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
 
     const paper = await deps.generate(request);
     await report(job, deps, { status: "completed", generatedPaper: paper });
-    return { paper };
   } catch (error) {
     const permanent = error instanceof PermanentGenerationError;
     // attemptsMade counts finished attempts, so it excludes this one.
