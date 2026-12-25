@@ -17,3 +17,25 @@ export async function saveForJob(
   );
   return matchedCount === 1;
 }
+
+// A job reports at every step and one Claude call is cut off after 2 minutes,
+// so 10 silent minutes means the job is lost, or still waiting for a worker.
+const STUCK_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * Makes jobId the assignment's current job, unless one is already running.
+ * One MongoDB operation, so of several simultaneous requests only one gets true.
+ */
+export async function claimForJob(assignmentId: string, jobId: string): Promise<boolean> {
+  const { matchedCount } = await Assignment.updateOne(
+    {
+      _id: assignmentId,
+      $or: [
+        { status: { $in: ["completed", "failed"] } },
+        { updatedAt: { $lt: new Date(Date.now() - STUCK_AFTER_MS) } },
+      ],
+    },
+    { $set: { currentJobId: jobId, status: "queued" } }
+  );
+  return matchedCount === 1;
+}

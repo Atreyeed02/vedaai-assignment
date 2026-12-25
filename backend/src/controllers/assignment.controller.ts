@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { Request, Response } from "express";
 import Assignment from "../models/Assignment";
+import { claimForJob } from "../models/paperStore";
 import { assignmentInputSchema } from "../ai/paperSchema";
 import { enqueuePaper } from "../queues/paperQueue";
 
@@ -49,10 +50,41 @@ export const getAssignment = async (req: Request, res: Response) => {
     }
     res.json({
       success: true,
-      data: { status: assignment.status, paper: assignment.generatedPaper },
+      data: {
+        jobId: assignment.currentJobId,
+        status: assignment.status,
+        paper: assignment.generatedPaper,
+      },
     });
   } catch (error) {
     console.error("Failed to load assignment:", error);
     res.status(500).json({ success: false, message: "Failed to load assignment" });
+  }
+};
+
+export const regenerateAssignment = async (req: Request<{ id: string }>, res: Response) => {
+  const { id } = req.params;
+  try {
+    const jobId = randomUUID();
+    if (await claimForJob(id, jobId)) {
+      await enqueuePaper(id, jobId);
+      res.status(202).json({ success: true, jobId });
+      return;
+    }
+
+    const assignment = await Assignment.findById(id).lean();
+    if (!assignment) {
+      res.status(404).json({ success: false, message: "Assignment not found" });
+      return;
+    }
+    // The running job's id, so this page can follow it too.
+    res.status(409).json({
+      success: false,
+      message: "This paper is already being generated",
+      jobId: assignment.currentJobId,
+    });
+  } catch (error) {
+    console.error("Failed to regenerate paper:", error);
+    res.status(500).json({ success: false, message: "Failed to regenerate paper" });
   }
 };

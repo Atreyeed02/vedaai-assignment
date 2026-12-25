@@ -153,3 +153,47 @@ test("an assignment that can't be queued is marked failed", { skip }, async (t) 
   assert.equal((await call("POST", "/assignments", { ...input, title })).status, 500);
   assert.equal((await Assignment.findOne({ title }).lean())?.status, "failed");
 });
+
+test("simultaneous Regenerates create one job, and the old paper stays until it is replaced", { skip }, async () => {
+  const doc = await Assignment.create({
+    ...input,
+    status: "completed",
+    currentJobId: "first",
+    generatedPaper: paperTitled("old"),
+  });
+  const path = `/assignments/${doc._id}`;
+
+  const replies = await Promise.all([1, 2, 3, 4, 5].map(() => call("POST", `${path}/regenerate`)));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [202, 409, 409, 409, 409]);
+  assert.equal(await queue.paperQueue.getWaitingCount(), 1);
+
+  const { jobId } = replies.find((r) => r.status === 202)!.body;
+  const waiting = (await call("GET", path)).body.data;
+  assert.deepEqual(waiting, { jobId, status: "queued", paper: paperTitled("old") });
+  // Whoever is refused is told which job to follow instead.
+  assert.ok(replies.every((r) => r.body.jobId === jobId));
+
+  const worker = startPaperWorker(async () => paperTitled("new"));
+  await until("the new paper is saved", async () => (await reload(doc._id)).status === "completed");
+  await worker.close();
+  // Same URL as before, so this is what a page refresh shows.
+  assert.deepEqual((await call("GET", path)).body.data.paper, paperTitled("new"));
+});
+
+test("a job with no update for 10 minutes can be replaced", { skip }, async () => {
+  const doc = await Assignment.create({ ...input, status: "generating", currentJobId: "stuck" });
+  const path = `/assignments/${doc._id}/regenerate`;
+  const minutesAgo = (n: number) =>
+    Assignment.updateOne(
+      { _id: doc._id },
+      { updatedAt: new Date(Date.now() - n * 60_000) },
+      { timestamps: false }
+    );
+
+  await minutesAgo(9);
+  assert.equal((await call("POST", path)).status, 409);
+  await minutesAgo(11);
+  assert.equal((await call("POST", path)).status, 202);
+  assert.notEqual((await reload(doc._id)).currentJobId, "stuck");
+  assert.equal((await call("POST", `/assignments/${randomUUID()}/regenerate`)).status, 404);
+});
