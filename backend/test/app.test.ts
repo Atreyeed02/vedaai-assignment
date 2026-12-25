@@ -57,7 +57,10 @@ beforeEach(async () => {
   await queue.paperQueue.obliterate({ force: true });
   // Database 15 is only for tests. Start each one with no calls counted.
   const { redisConnection } = await import("../src/redis");
-  const counts = await redisConnection.keys("gemini-calls:*");
+  const counts = [
+    ...(await redisConnection.keys("gemini-calls:*")),
+    ...(await redisConnection.keys("papers-by-client:*")),
+  ];
   if (counts.length > 0) await redisConnection.del(counts);
   process.env.GEMINI_DAILY_LIMIT = "100";
 });
@@ -68,7 +71,9 @@ after(async () => {
   await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
   await queue.paperQueue.close();
-  (await import("../src/redis")).redisConnection.disconnect();
+  const { redisConnection, failFastRedis } = await import("../src/redis");
+  redisConnection.disconnect();
+  failFastRedis.disconnect();
 });
 
 const paperTitled = (title: string) => {
@@ -81,7 +86,7 @@ const reload = async (id: unknown) => (await Assignment.findById(String(id)).lea
 const input = { ...request, dueDate: "2027-01-10" };
 
 // Plain http, because fetch followed by --test-force-exit crashes Node on Windows.
-async function call(method: string, path: string, body?: unknown) {
+async function call(method: string, path: string, body?: unknown, ip?: string) {
   const { port } = server.address() as AddressInfo;
   const req = httpRequest({
     port,
@@ -91,7 +96,7 @@ async function call(method: string, path: string, body?: unknown) {
     headers: {
       "Content-Type": "application/json",
       // a new client each time, so tests don't share a rate limit
-      "X-Forwarded-For": `10.${[0, 0, 0].map(() => Math.floor(Math.random() * 256)).join(".")}`,
+      "X-Forwarded-For": ip ?? `10.${[0, 0, 0].map(() => Math.floor(Math.random() * 256)).join(".")}`,
     },
   });
   req.end(body === undefined ? undefined : JSON.stringify(body));
@@ -113,6 +118,42 @@ test("assignment ids are random and the public list is gone", { skip }, async ()
   assert.equal(created.status, 201);
   assert.match(created.body.data._id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal((await call("GET", "/assignments")).status, 404);
+});
+
+test("an 11th paper in an hour is refused with 429, for that client only", { skip }, async () => {
+  const [ip, otherIp] = ["10.1.1.1", "10.1.1.2"];
+  // Rejected forms don't count.
+  for (let i = 0; i < 3; i++) assert.equal((await call("POST", "/assignments", {}, ip)).status, 400);
+
+  // At the same time, so none may slip past. Creating and regenerating share the limit.
+  const replies = await Promise.all(Array.from({ length: 12 }, () => call("POST", "/assignments", input, ip)));
+  assert.equal(replies.filter((r) => r.status === 201).length, 10);
+  const refused = replies.filter((r) => r.status === 429);
+  assert.equal(refused.length, 2);
+  assert.match(refused[0].body.message, /Too many papers/);
+  assert.equal(await queue.paperQueue.getWaitingCount(), 10);
+
+  const { _id } = replies.find((r) => r.status === 201)!.body.data;
+  assert.equal((await call("POST", `/assignments/${_id}/regenerate`, undefined, ip)).status, 429);
+  assert.equal((await call("GET", `/assignments/${_id}`, undefined, ip)).status, 200); // reading is free
+  assert.equal((await call("POST", "/assignments", input, otherIp)).status, 201);
+});
+
+test("the hourly count is in Redis, shared by servers, and expires", { skip }, async () => {
+  const { RedisStore } = await import("../src/middleware/generationLimit");
+  const { redisConnection } = await import("../src/redis");
+  const [first, second] = [new RedisStore(), new RedisStore()]; // like two servers, or one restarted
+  for (const store of [first, second]) store.init({ windowMs: 300 } as Parameters<typeof store.init>[0]);
+
+  assert.equal((await first.increment("someone")).totalHits, 1);
+  assert.equal((await second.increment("someone")).totalHits, 2);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal((await second.increment("someone")).totalHits, 1); // a new hour
+
+  // Taking one back after the hour has ended must not leave a count that never expires.
+  await first.resetKey("someone");
+  await first.decrement("someone");
+  assert.ok((await redisConnection.pttl("papers-by-client:someone")) > 0);
 });
 
 test("a paper still loads after its queue job is deleted", { skip }, async () => {

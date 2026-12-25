@@ -2,7 +2,7 @@ import { JobsOptions, Queue } from "bullmq";
 
 import { RateLimitedError } from "../ai/generatePaper";
 import { saveForJob } from "../models/paperStore";
-import { redisConnection } from "../redis";
+import { failFastRedis } from "../redis";
 
 export const QUEUE_NAME = "paper-generation";
 
@@ -21,10 +21,8 @@ export const JOB_OPTIONS: JobsOptions = {
   removeOnFail: { age: 7 * 24 * 3600 },
 };
 
-// Fails at once when Redis is down. The shared connection waits for Redis to
-// come back, which is right for a worker but would hang a web request.
 export const paperQueue = new Queue<PaperJobData>(QUEUE_NAME, {
-  connection: redisConnection.duplicate({ enableOfflineQueue: false, maxRetriesPerRequest: 1 }),
+  connection: failFastRedis,
 });
 paperQueue.on("error", (error) => console.error("Queue error:", error.message));
 
