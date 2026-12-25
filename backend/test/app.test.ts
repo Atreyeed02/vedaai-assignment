@@ -120,6 +120,43 @@ test("assignment ids are random and the public list is gone", { skip }, async ()
   assert.equal((await call("GET", "/assignments")).status, 404);
 });
 
+test("creating a paper saves it, queues its job and answers at once", { skip }, async () => {
+  const { status, body } = await call("POST", "/assignments", input);
+  assert.equal(status, 201);
+  assert.equal(body.success, true);
+
+  const saved = await reload(body.data._id);
+  assert.equal(saved.title, input.title);
+  assert.equal(saved.status, "queued");
+  assert.equal(saved.currentJobId, body.jobId);
+  const job = await queue.paperQueue.getJob(body.jobId);
+  assert.deepEqual(job?.data, { assignmentId: body.data._id });
+  assert.equal(job?.opts.attempts, 3);
+});
+
+test("bad input is refused with 400, a reason, and nothing saved or queued", { skip }, async () => {
+  const before = await Assignment.countDocuments();
+  const row = input.questionTypes[0];
+  for (const [bad, reason] of [
+    [[], /body/],
+    [undefined, /title/],
+    [{}, /title/],
+    [{ ...input, title: "  " }, /title/],
+    [{ ...input, dueDate: "someday" }, /dueDate/],
+    [{ ...input, questionTypes: [] }, /questionTypes/],
+    [{ ...input, questionTypes: [{ ...row, type: "Riddle" }] }, /questionTypes.0.type/],
+    [{ ...input, questionTypes: [{ ...row, count: 0 }] }, /questionTypes.0.count/],
+    [{ ...input, questionTypes: [{ ...row, count: 31 }, { ...row, count: 30 }] }, /at most 60/],
+  ] as const) {
+    const { status, body } = await call("POST", "/assignments", bad);
+    assert.equal(status, 400, JSON.stringify(bad));
+    assert.equal(body.success, false);
+    assert.match(body.message, reason);
+  }
+  assert.equal(await Assignment.countDocuments(), before);
+  assert.equal(await queue.paperQueue.getWaitingCount(), 0);
+});
+
 test("an 11th paper in an hour is refused with 429, for that client only", { skip }, async () => {
   const [ip, otherIp] = ["10.1.1.1", "10.1.1.2"];
   // Rejected forms don't count.
