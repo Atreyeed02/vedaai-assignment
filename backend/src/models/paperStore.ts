@@ -4,7 +4,8 @@ import Assignment from "./Assignment";
 /**
  * Saves a job's progress, but only while it is the assignment's current job.
  * The check and the write are one MongoDB operation, so a newer job can't slip
- * in between them. Returns false if nothing was saved.
+ * in between them. "completed" is final for a job, so if BullMQ reruns one that
+ * already saved its paper, it can't start over. Returns false if nothing was saved.
  */
 export async function saveForJob(
   assignmentId: string,
@@ -12,7 +13,7 @@ export async function saveForJob(
   update: AssignmentUpdate
 ): Promise<boolean> {
   const { matchedCount } = await Assignment.updateOne(
-    { _id: assignmentId, currentJobId: jobId },
+    { _id: assignmentId, currentJobId: jobId, status: { $ne: "completed" } },
     { $set: update }
   );
   return matchedCount === 1;

@@ -197,3 +197,19 @@ test("a job with no update for 10 minutes can be replaced", { skip }, async () =
   assert.notEqual((await reload(doc._id)).currentJobId, "stuck");
   assert.equal((await call("POST", `/assignments/${randomUUID()}/regenerate`)).status, 404);
 });
+
+test("a job that already saved its paper doesn't pay again if BullMQ reruns it", { skip }, async () => {
+  const doc = await Assignment.create({
+    ...input,
+    status: "completed",
+    currentJobId: "rerun",
+    generatedPaper: paperTitled("saved"),
+  });
+  let calls = 0;
+  const worker = startPaperWorker(async () => (calls++, paperTitled("second")));
+  const job = await queue.paperQueue.add("generate-paper", { assignmentId: doc._id }, { jobId: "rerun" });
+  await until("the rerun ends", async () => (await job.getState()) === "completed");
+  await worker.close();
+  assert.equal(calls, 0);
+  assert.equal((await reload(doc._id)).generatedPaper.sections[0].title, "saved");
+});

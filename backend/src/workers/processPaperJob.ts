@@ -12,30 +12,40 @@ export type AssignmentUpdate = {
 
 export type Deps = {
   load(assignmentId: string): Promise<PaperRequest | null>;
-  /** False means this job is outdated: a newer one owns the assignment. */
+  /** False means the job may not save: a newer one took over, or it already completed. */
   save(assignmentId: string, jobId: string, update: AssignmentUpdate): Promise<boolean>;
   generate(request: PaperRequest): Promise<Paper>;
   publish(event: PaperEvent): Promise<void>;
 };
 
-/** One attempt at one job. Throwing tells BullMQ to retry, or to give up. */
-export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
+/**
+ * Saves a job's progress, then tells the browsers watching it. Returns false if
+ * the job may no longer save. Publishing is best effort: the page reads MongoDB
+ * when it loads, so a lost message must not make us redo, and repay for, a paper.
+ */
+export async function report(job: Job<PaperJobData>, deps: Pick<Deps, "save" | "publish">, update: AssignmentUpdate) {
   const { assignmentId } = job.data;
   const jobId = String(job.id);
-  const event = { jobId, assignmentId };
-
+  if (!(await deps.save(assignmentId, jobId, update))) return false;
   try {
-    const request = await deps.load(assignmentId);
+    await deps.publish({ jobId, assignmentId, status: update.status, paper: update.generatedPaper });
+  } catch (error) {
+    console.error(`Job ${jobId}: could not publish "${update.status}"`, error);
+  }
+  return true;
+}
+
+/** One attempt at one job. Throwing tells BullMQ to retry, or to give up. */
+export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
+  try {
+    const request = await deps.load(job.data.assignmentId);
     if (!request) throw new PermanentGenerationError("Assignment not found");
 
-    // Stops an outdated job before it pays for a paper nobody will see.
-    if (!(await deps.save(assignmentId, jobId, { status: "generating" }))) return;
-    await deps.publish({ ...event, status: "generating" });
+    // Stops an outdated or already completed job before it pays for a paper.
+    if (!(await report(job, deps, { status: "generating" }))) return;
 
     const paper = await deps.generate(request);
-
-    if (!(await deps.save(assignmentId, jobId, { status: "completed", generatedPaper: paper }))) return;
-    await deps.publish({ ...event, status: "completed", paper });
+    await report(job, deps, { status: "completed", generatedPaper: paper });
     return { paper };
   } catch (error) {
     const permanent = error instanceof PermanentGenerationError;
@@ -45,9 +55,7 @@ export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
 
     console.error(`Job ${job.id}, attempt ${job.attemptsMade + 1}: ${status}`, error);
     try {
-      if (await deps.save(assignmentId, jobId, { status })) {
-        await deps.publish({ ...event, status });
-      }
+      await report(job, deps, { status });
     } catch (reportError) {
       // Must not replace the original error, which decides the retry.
       console.error(`Job ${job.id}: could not record "${status}"`, reportError);

@@ -34,7 +34,7 @@ before(async () => {
 });
 
 /** Runs one job against scripted LLM outcomes; returns everything observable. */
-async function run(outcomes: (Paper | Error)[]) {
+async function run(outcomes: (Paper | Error)[], publish = publishPaperEvent) {
   const name = `test-${randomUUID()}`;
   const redis = newRedis();
   const queue = new Queue<PaperJobData>(name, { connection: redis });
@@ -68,7 +68,7 @@ async function run(outcomes: (Paper | Error)[]) {
           if (outcome instanceof Error) throw outcome;
           return outcome;
         },
-        publish: (event) => publishPaperEvent(redis, event),
+        publish: (event) => publish(redis, event),
       }),
     { connection: newRedis() }
   );
@@ -118,3 +118,13 @@ test("a permanent error is not retried", { skip }, async () => {
   assert.deepEqual(r.heard[0], ["generating", "failed"]);
 });
 
+test("a failed publish never causes a retry or a second paid call", { skip }, async () => {
+  for (const failing of [["completed"], ["generating", "completed"]]) {
+    const r = await run([goodPaper(), goodPaper()], async (_redis, event) => {
+      if (failing.includes(event.status)) throw new Error("Redis publish failed");
+    });
+    assert.equal(r.calls, 1);
+    assert.equal(r.state, "completed");
+    assert.deepEqual(r.saved.map((u) => u.status), ["generating", "completed"]);
+  }
+});
