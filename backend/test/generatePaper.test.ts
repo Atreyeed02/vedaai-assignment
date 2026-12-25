@@ -56,6 +56,23 @@ test("cut-off or invalid output is InvalidPaperError, so the job retries", async
   }
 });
 
+test("a repeated question or a repeated option makes a paper invalid", async () => {
+  const sameQuestion = goodPaper();
+  sameQuestion.sections[0].questions[1] = { question: " mcq  1 ", options: ["d", "c", "b", "a"], marks: 1 };
+  const sameOption = goodPaper();
+  sameOption.sections[0].questions[0].options = ["5", "6", "7", " 5"];
+  for (const paper of [sameQuestion, sameOption]) {
+    const error = await errorFrom(saying(JSON.stringify(paper)));
+    assert.ok(error instanceof InvalidPaperError);
+    assert.match(error.message, /repeat/);
+  }
+
+  // The same words with other options is a different question.
+  const sameStem = goodPaper();
+  sameStem.sections[0].questions[1] = { question: "MCQ 1", options: ["e", "f", "g", "h"], marks: 1 };
+  assert.deepEqual(await generatePaper(request, saying(JSON.stringify(sameStem))), sameStem);
+});
+
 test("a bad key, a bad request and blocked content fail at once", async () => {
   for (const [status, code] of [
     [401, "authentication"],

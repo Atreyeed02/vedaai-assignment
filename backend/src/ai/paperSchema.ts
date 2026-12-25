@@ -55,6 +55,8 @@ export const paperSchema = z.object({
 
 export type Paper = z.infer<typeof paperSchema>;
 
+const tidy = (text: string) => text.trim().replace(/\s+/g, " ");
+
 /**
  * The schema proves the shape; this proves the paper is the one requested.
  * Returns one message per problem, so an empty array means it is correct.
@@ -79,6 +81,16 @@ export function findMismatches(paper: Paper, request: PaperRequest): string[] {
     if (questions.some((q) => q.options.length !== wantedOptions)) {
       problems.push(`${where}: every question must have ${wantedOptions} options`);
     }
+    if (questions.some((q) => new Set(q.options.map(tidy)).size !== q.options.length)) {
+      problems.push(`${where}: a question repeats an option`);
+    }
   });
+
+  // Word for word only. Code can't tell a rewording, or whether an answer is right.
+  const all = paper.sections.flatMap((section) => section.questions);
+  const distinct = new Set(
+    all.map((q) => JSON.stringify([tidy(q.question).toLowerCase(), q.options.map(tidy).sort()]))
+  );
+  if (distinct.size !== all.length) problems.push("the paper repeats a question");
   return problems;
 }
