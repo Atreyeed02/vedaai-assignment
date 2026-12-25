@@ -286,8 +286,8 @@ const downloadPDF = () => {
               <>
                 {/* HEADER */}
                 <div className="text-center border-b-2 border-black pb-6 mb-8">
-                  <h1 className="text-3xl font-bold uppercase">
-                    Delhi Public School
+                  <h1 className="text-xl font-bold">
+                    School: ______________________________
                   </h1>
 
                   <p className="mt-2 text-sm uppercase tracking-widest">
