@@ -125,63 +125,6 @@ function PaperView() {
     };
   }, [assignmentId, jobId, finished]);
 
-  // DOWNLOAD PDF
-  
-const downloadPDF = () => {
-
-  const printContents =
-    document.getElementById(
-      "paper"
-    )?.innerHTML;
-
-  const originalContents =
-    document.body.innerHTML;
-
-  if (!printContents) return;
-
-  document.body.innerHTML = `
-    <html>
-      <head>
-        <title>Question Paper</title>
-
-        <style>
-
-          body{
-            padding:40px;
-            font-family: Arial, sans-serif;
-            background:white;
-            color:black;
-          }
-
-          .paper-container{
-            max-width:900px;
-            margin:auto;
-          }
-
-          h1,h2,h3,h4,h5,h6{
-            margin:0;
-          }
-
-        </style>
-      </head>
-
-      <body>
-
-        <div class="paper-container">
-          ${printContents}
-        </div>
-
-      </body>
-    </html>
-  `;
-
-  window.print();
-
-  document.body.innerHTML =
-    originalContents;
-
-  window.location.reload();
-};
   // REGENERATE
   const regeneratePaper = async () => {
     setLoading(true);
@@ -203,19 +146,23 @@ const downloadPDF = () => {
   };
 
   return (
-    <div className="dark flex h-screen bg-black overflow-hidden text-white">
-      <Sidebar />
+    <div className="dark flex h-screen bg-black overflow-hidden text-white print:block print:h-auto print:overflow-visible print:bg-white">
+      <div className="contents print:hidden">
+        <Sidebar />
+      </div>
 
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <DashboardHeader
-          darkMode={true}
-          setDarkMode={() => {}}
-          onMenuClick={() => {}}
-        />
+      <div className="flex-1 flex flex-col overflow-hidden print:block print:overflow-visible">
+        <div className="contents print:hidden">
+          <DashboardHeader
+            darkMode={true}
+            setDarkMode={() => {}}
+            onMenuClick={() => {}}
+          />
+        </div>
 
-        <main className="flex-1 overflow-y-auto p-6 bg-black">
+        <main className="flex-1 overflow-y-auto p-6 bg-black print:overflow-visible print:p-0 print:bg-white">
           {/* HERO */}
-          <div className="relative bg-black p-8 mb-8 border border-zinc-800">
+          <div className="relative bg-black p-8 mb-8 border border-zinc-800 print:hidden">
             <div className="relative z-10">
               <div className="flex items-center gap-3 mb-4">
                 <div className="h-3 w-3 rounded-full bg-emerald-400 animate-pulse"></div>
@@ -235,7 +182,7 @@ const downloadPDF = () => {
 
               <div className="flex items-center gap-4 mt-7">
                 <button
-                  onClick={downloadPDF}
+                  onClick={() => window.print()} // the "print:" classes leave only the paper
                   disabled={!showPaper}
                   className="bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -256,7 +203,7 @@ const downloadPDF = () => {
           </div>
 
           {/* PAPER */}
-          <div className="mb-4">
+          <div className="mb-4 print:hidden">
   <p className="text-lg font-semibold text-white">
     Status: {connection === "missing"
       ? "paper not found"
@@ -282,16 +229,16 @@ const downloadPDF = () => {
   )}
   {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
-          {/* Outside #paper, so it is never printed. */}
+          {/* On screen only: never printed. */}
           {showPaper && (
-            <p className="max-w-4xl mx-auto mb-4 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+            <p className="print:hidden max-w-4xl mx-auto mb-4 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
               AI-generated. Check every question before using it.
             </p>
           )}
           {(working || showPaper) && (
           <div
             id="paper"
-            className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
+            className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl print:max-w-none print:p-0 print:shadow-none print:font-[Arial,sans-serif]"
           >
             {working ? (
               <div className="flex flex-col items-center justify-center py-20">
@@ -350,7 +297,8 @@ const downloadPDF = () => {
 
                       return (
                         <div key={sectionIndex}>
-                          <div className="flex items-center justify-between border-b pb-2 mb-4">
+                          {/* Never the last thing on a page, away from its questions. */}
+                          <div className="flex items-center justify-between border-b pb-2 mb-4 break-after-avoid">
                             <div className="flex items-center gap-3">
                               <h2 className="text-xl font-bold uppercase">
                                 {section.title}
@@ -364,7 +312,7 @@ const downloadPDF = () => {
                             </div>
                           </div>
 
-                          <p className="italic text-gray-600 mb-6">
+                          <p className="italic text-gray-600 mb-6 break-after-avoid">
                             {section.instruction}
                           </p>
 
@@ -373,7 +321,7 @@ const downloadPDF = () => {
                               (q, index) => (
                                 <div
                                   key={index}
-                                  className="flex justify-between gap-4"
+                                  className="flex justify-between gap-4 break-inside-avoid"
                                 >
                                   <div>
                                     <span className="font-bold mr-2">
@@ -392,7 +340,7 @@ const downloadPDF = () => {
                                   </div>
 
                                   <div className="font-bold whitespace-nowrap">
-                                    [{q.marks} Marks]
+                                    [{q.marks} {q.marks === 1 ? "Mark" : "Marks"}]
                                   </div>
                                 </div>
                               )
