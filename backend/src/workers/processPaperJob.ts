@@ -8,6 +8,7 @@ import type { PaperJobData } from "../queues/paperQueue";
 export type AssignmentUpdate = {
   status: PaperEvent["status"];
   generatedPaper?: Paper;
+  failureReason?: string;
 };
 
 export type Deps = {
@@ -28,7 +29,8 @@ export async function report(job: Job<PaperJobData>, deps: Pick<Deps, "save" | "
   const jobId = String(job.id);
   if (!(await deps.save(assignmentId, jobId, update))) return false;
   try {
-    await deps.publish({ jobId, assignmentId, status: update.status, paper: update.generatedPaper });
+    const { status, generatedPaper: paper, failureReason } = update;
+    await deps.publish({ jobId, assignmentId, status, paper, failureReason });
   } catch (error) {
     console.error(`Job ${jobId}: could not publish "${update.status}"`, error);
   }
@@ -54,7 +56,8 @@ export async function processPaperJob(job: Job<PaperJobData>, deps: Deps) {
 
     console.error(`Job ${job.id}, attempt ${job.attemptsMade + 1}: ${status}`, error);
     try {
-      await report(job, deps, { status });
+      const failureReason = permanent ? error.userMessage : undefined;
+      await report(job, deps, failureReason ? { status, failureReason } : { status });
     } catch (reportError) {
       // Must not replace the original error, which decides the retry.
       console.error(`Job ${job.id}: could not record "${status}"`, reportError);

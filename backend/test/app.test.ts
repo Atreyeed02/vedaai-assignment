@@ -299,4 +299,11 @@ test("retries count towards the daily limit, and a job over it fails without cal
   await until("the job fails", async () => (await reload(body.data._id)).status === "failed");
   await worker.close();
   assert.equal(calls, 2); // the third attempt was refused before reaching Gemini
+
+  // The teacher is told why, until they try again.
+  const path = `/assignments/${body.data._id}`;
+  const why = "Today's free limit is reached, try again tomorrow";
+  assert.equal((await call("GET", path)).body.data.failureReason, why);
+  assert.equal((await call("POST", `${path}/regenerate`)).status, 202);
+  assert.equal((await call("GET", path)).body.data.failureReason, undefined);
 });

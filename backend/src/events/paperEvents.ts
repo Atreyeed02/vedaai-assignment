@@ -7,6 +7,7 @@ export type PaperEvent = {
   assignmentId: string;
   status: "generating" | "retrying" | "completed" | "failed";
   paper?: Paper;
+  failureReason?: string;
 };
 
 const CHANNEL = "paper-status";

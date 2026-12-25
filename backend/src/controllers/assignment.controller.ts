@@ -54,6 +54,7 @@ export const getAssignment = async (req: Request, res: Response) => {
         jobId: assignment.currentJobId,
         status: assignment.status,
         paper: assignment.generatedPaper,
+        failureReason: assignment.failureReason,
       },
     });
   } catch (error) {

@@ -15,10 +15,16 @@ export type PaperState = {
   jobId: string | null;
   status: PaperStatus | null; // null until the first answer from the server
   paper: Paper | null;
+  failureReason?: string;
 };
 
 /** A live event, or the answer to GET /assignments/:id. */
-export type PaperUpdate = { jobId: string; status: PaperStatus; paper?: Paper };
+export type PaperUpdate = {
+  jobId: string;
+  status: PaperStatus;
+  paper?: Paper;
+  failureReason?: string;
+};
 
 export const initialState: PaperState = { jobId: null, status: null, paper: null };
 
@@ -27,14 +33,16 @@ export const isFinished = (status: PaperStatus | null) =>
 
 export function startJob(state: PaperState, jobId: string): PaperState {
   if (state.jobId === jobId) return state; // already following it
-  return { ...state, jobId, status: "queued" };
+  return { jobId, status: "queued", paper: state.paper };
 }
 
 /** Ignores other jobs, and never takes a finished job back to "generating". */
 export function applyEvent(state: PaperState, event: PaperUpdate): PaperState {
   if (event.jobId !== state.jobId) return state;
   if (isFinished(state.status) && !isFinished(event.status)) return state;
-  return { ...state, status: event.status, paper: event.paper ?? state.paper };
+  const next: PaperState = { ...state, status: event.status, paper: event.paper ?? state.paper };
+  if (event.failureReason) next.failureReason = event.failureReason;
+  return next;
 }
 
 /**

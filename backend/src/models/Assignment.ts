@@ -51,6 +51,9 @@ const AssignmentSchema = new mongoose.Schema(
     // The newest job. Older ones may still be running, but can't save.
     currentJobId: String,
 
+    // Shown on the page, so only set when there is something useful to say.
+    failureReason: String,
+
     generatedPaper: {
       type: mongoose.Schema.Types.Mixed,
     },

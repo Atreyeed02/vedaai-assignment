@@ -36,7 +36,7 @@ export async function claimForJob(assignmentId: string, jobId: string): Promise<
         { updatedAt: { $lt: new Date(Date.now() - STUCK_AFTER_MS) } },
       ],
     },
-    { $set: { currentJobId: jobId, status: "queued" } }
+    { $set: { currentJobId: jobId, status: "queued" }, $unset: { failureReason: 1 } }
   );
   return matchedCount === 1;
 }

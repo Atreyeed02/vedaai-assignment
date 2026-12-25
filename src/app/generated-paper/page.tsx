@@ -66,7 +66,7 @@ function PaperView() {
   const assignmentId = useSearchParams().get("assignmentId");
 
   const [state, setState] = useState(initialState);
-  const { jobId, status, paper } = state;
+  const { jobId, status, paper, failureReason } = state;
   const finished = isFinished(status);
 
   const [loading, setLoading] = useState(false);
@@ -261,9 +261,8 @@ const downloadPDF = () => {
   </p>
   {status === "failed" && (
     <p className="mt-2 text-red-400">
-      {paper
-        ? "Generation failed. Your previous paper is shown below."
-        : "Generation failed. Please try Regenerate."}
+      {failureReason ? `${failureReason}.` : "Generation failed."}{" "}
+      {paper ? "Your previous paper is shown below." : !failureReason && "Please try Regenerate."}
     </p>
   )}
   {connection === "reconnecting" && !finished && (

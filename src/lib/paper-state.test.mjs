@@ -44,3 +44,10 @@ test("starting a job already being followed doesn't reset it", () => {
   const done = { jobId: "a", status: "completed", paper: paper("new") };
   assert.deepEqual(startJob(done, "a"), done);
 });
+
+test("the reason for a failure is shown until the next job starts", () => {
+  const why = "Today's free limit is reached, try again tomorrow";
+  const failed = applyEvent(running, { jobId: "a", status: "failed", failureReason: why });
+  assert.equal(failed.failureReason, why);
+  assert.equal(startJob(failed, "b").failureReason, undefined);
+});
