@@ -14,6 +14,12 @@ request, and the browser updates live.
    that the sections, question counts, marks and options match the request.
 3. Each status change is saved, then published on Redis. Every server is
    subscribed and forwards it over Socket.IO to the browser watching that job.
+4. The page's URL holds the assignment id. It loads the paper from MongoDB, so
+   a refresh works at any time, and follows the current job for live updates.
+
+`POST /api/assignments/:id/regenerate` starts a new job, or answers 409 if one
+is already running. The old paper stays until the new one is saved, and only
+the newest job may save.
 
 ### When generation fails
 
@@ -22,7 +28,9 @@ request, and the browser updates live.
 | Malformed, cut-off or mismatched paper | Retried; it is never saved |
 | Rate limit, timeout or provider outage | Retried |
 | Bad API key, invalid request or refusal | Failed at once, since a retry can't help |
-| Third failed attempt | Marked `failed` for good |
+| Third failed attempt | Marked `failed`; the teacher can regenerate |
+| Live update can't be published | Logged only; the saved paper is kept |
+| Job can't be queued | Marked `failed`, and the request returns an error |
 
 Retries wait 2s, then 4s. The Anthropic SDK's own retries are off, so a job
 normally makes at most three calls. If a worker crashes mid-job, BullMQ reruns
@@ -53,14 +61,20 @@ The API runs the worker in its own process unless `RUN_WORKER=false`, as in
 
 ```bash
 cd backend && npm install
-REDIS_URL=redis://localhost:6379 npm test
+REDIS_URL=redis://localhost:6379 TEST_MONGO_URI=mongodb://localhost:27017 npm test
+
+cd .. && npm test   # the page's update rules; needs Node 22.18 or newer
 ```
 
-They use a real queue, Redis pub/sub and two Socket.IO servers. Only Claude and
-MongoDB are faked. Without `REDIS_URL` the queue tests are skipped.
+The backend tests use a real queue, Redis pub/sub, Socket.IO and MongoDB, in a
+new database that is dropped afterwards. Only Claude is faked. Tests whose
+variables are not set are skipped. `MONGO_URI` is never used.
 
 ## Limitations
 
-- No login. Generation is limited to 10 papers an hour per client, counted in
-  memory.
+- No login. Assignment ids are random, but anyone with a paper's link can open
+  and regenerate it. Generation is limited to 10 papers an hour per client,
+  counted in memory.
+- If MongoDB fails just as a finished paper is saved, the job retries and pays
+  for another one.
 - Files added in the form are not uploaded or used yet.
