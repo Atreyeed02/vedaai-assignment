@@ -35,3 +35,21 @@ export const createAssignment = async (
     });
   }
 };
+
+// Read from MongoDB, not the queue: the queue forgets finished jobs after a day.
+export const getAssignment = async (req: Request, res: Response) => {
+  try {
+    const assignment = await Assignment.findById(req.params.id).lean();
+    if (!assignment) {
+      res.status(404).json({ success: false, message: "Assignment not found" });
+      return;
+    }
+    res.json({
+      success: true,
+      data: { status: assignment.status, paper: assignment.generatedPaper },
+    });
+  } catch (error) {
+    console.error("Failed to load assignment:", error);
+    res.status(500).json({ success: false, message: "Failed to load assignment" });
+  }
+};

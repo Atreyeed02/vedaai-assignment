@@ -94,3 +94,16 @@ test("assignment ids are random and the public list is gone", { skip }, async ()
   assert.match(created.body.data._id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal((await call("GET", "/assignments")).status, 404);
 });
+
+test("a paper still loads after its queue job is deleted", { skip }, async () => {
+  const doc = await Assignment.create({ ...input, status: "completed", generatedPaper: goodPaper() });
+  const job = await queue.paperQueue.add("generate-paper", { assignmentId: String(doc._id) });
+  await job.remove();
+
+  const loaded = await call("GET", `/assignments/${doc._id}`);
+  assert.equal(loaded.status, 200);
+  assert.equal(loaded.body.data.status, "completed");
+  assert.deepEqual(loaded.body.data.paper, goodPaper());
+
+  assert.equal((await call("GET", `/assignments/${randomUUID()}`)).status, 404);
+});
