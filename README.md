@@ -11,7 +11,8 @@ request, and the browser updates live.
 1. `POST /api/assignments` validates the request with Zod, saves it in MongoDB,
    queues a BullMQ job and returns at once.
 2. A worker calls Gemini and checks the answer: first its shape (Zod), then
-   that the sections, question counts, marks and options match the request.
+   that the sections, question counts, marks and options match the request, and
+   that no question or option is repeated word for word.
 3. Each status change is saved, then published on Redis. Every server is
    subscribed and forwards it over Socket.IO to the browser watching that job.
 4. The page's URL holds the assignment id. It loads the paper from MongoDB, so
@@ -30,7 +31,7 @@ the newest job may save.
 | Per-minute limit | Retried after the wait Google asks for, or 60s if it gives none |
 | Daily limit, ours or Google's | Failed at once: "Today's free limit is reached, try again tomorrow" |
 | Bad API key, invalid request or blocked content | Failed at once, since a retry can't help |
-| Third failed attempt | Marked `failed`; the teacher can regenerate |
+| Third failed attempt | Marked `failed`; the page shows a Try again button |
 | Live update can't be published | Logged only; the saved paper is kept |
 | Job can't be queued | Marked `failed`, and the request returns an error |
 
@@ -41,12 +42,17 @@ second crash marks the paper `failed`.
 
 A paper that has had no update for 10 minutes can be regenerated.
 
-### Daily limit
+### Limits
 
-All visitors share one free Gemini quota, so `GEMINI_DAILY_LIMIT` (default 15)
-caps calls for the whole site. Every call counts, including retries. Set it
-below your project's requests per day, shown at
-<https://aistudio.google.com/rate-limit>. Both reset at midnight Pacific time.
+- A paper can have up to 60 questions, in up to 10 rows of question types, each
+  with 1 to 50 questions of 1 to 100 marks.
+- Each client, told apart by IP address, can request 10 papers an hour,
+  Regenerate included. Refused forms don't count. The count is in Redis, so a
+  restart doesn't clear it and several servers share it.
+- All visitors share one free Gemini quota, so `GEMINI_DAILY_LIMIT` (default 15)
+  caps calls for the whole site. Every call counts, including retries. Set it
+  below your project's requests per day, shown at
+  <https://aistudio.google.com/rate-limit>. Both reset at midnight Pacific time.
 
 ## Stack
 
@@ -65,12 +71,21 @@ npm install
 NEXT_PUBLIC_API_URL=http://localhost:5000 npm run dev
 ```
 
+`docker compose stop` keeps the papers and the limit counts;
+`docker compose down` deletes them.
+
+If the dev server says "Next.js package not found" and buttons do nothing, its
+cache is damaged: stop it, delete `.next/dev` and start it again.
+
 The API runs the worker in its own process unless `RUN_WORKER=false`, as in
 `docker-compose.yml`, where the two are separate.
 
 ## Tests
 
 ```bash
+docker run --rm -d -p 6379:6379 redis:7
+docker run --rm -d -p 27017:27017 mongo:8
+
 cd backend && npm install
 REDIS_URL=redis://localhost:6379 TEST_MONGO_URI=mongodb://localhost:27017 npm test
 
@@ -83,9 +98,13 @@ variables are not set are skipped. `MONGO_URI` is never used.
 
 ## Limitations
 
+- The AI makes mistakes, so a teacher must check every question. The code checks
+  a paper's structure, not whether its answers are right. In our tests some
+  maths Multiple Choice questions had more than one correct option, although the
+  prompt forbids it.
 - No login. Assignment ids are random, but anyone with a paper's link can open
-  and regenerate it. Generation is limited to 10 papers an hour per client,
-  counted in memory.
+  and regenerate it.
+- The home page shows sample data, and most of the sidebar links have no page yet.
 - On the free tier, Google may use what is typed into the form, and the papers,
   to improve its products, and people may review them. Don't enter personal
   information.
