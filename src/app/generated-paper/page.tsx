@@ -68,10 +68,12 @@ function PaperView() {
   const [state, setState] = useState(initialState);
   const { jobId, status, paper, failureReason } = state;
   const finished = isFinished(status);
+  const showPaper = finished && paper !== null;
 
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [connection, setConnection] = useState<"ok" | "reconnecting" | "missing">("ok");
+  const working = assignmentId !== null && !finished && connection !== "missing";
 
   // LIVE STATUS
   // Runs first with no job, to ask the server which one is current, and again
@@ -224,24 +226,25 @@ const downloadPDF = () => {
               </div>
 
               <h1 className="text-5xl font-black tracking-tight leading-tight">
-                Customized Question Paper Ready
+                Customized Question Paper{status === "completed" && " Ready"}
               </h1>
 
               <p className="text-zinc-400 mt-5 text-[15px] leading-7 max-w-3xl">
-                Your AI generated paper is ready.
+                {status === "completed" && "Your AI generated paper is ready."}
               </p>
 
               <div className="flex items-center gap-4 mt-7">
                 <button
                   onClick={downloadPDF}
-                  className="bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition"
+                  disabled={!showPaper}
+                  className="bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Download PDF
                 </button>
 
                 <button
                   onClick={regeneratePaper}
-                  disabled={!finished || loading}
+                  disabled={!showPaper || loading}
                   className="bg-zinc-900 border border-zinc-700 px-6 py-3 rounded-2xl text-sm font-medium hover:bg-zinc-800 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {loading
@@ -260,10 +263,19 @@ const downloadPDF = () => {
       : status ?? (assignmentId ? "loading" : "no paper selected")}
   </p>
   {status === "failed" && (
-    <p className="mt-2 text-red-400">
-      {failureReason ? `${failureReason}.` : "Generation failed."}{" "}
-      {paper ? "Your previous paper is shown below." : !failureReason && "Please try Regenerate."}
-    </p>
+    <div className="mt-2">
+      <p className="text-red-400">
+        {failureReason ? `${failureReason}.` : "We couldn't generate your paper."}{" "}
+        {paper && "Your previous paper is shown below."}
+      </p>
+      <button
+        onClick={regeneratePaper}
+        disabled={loading}
+        className="mt-4 bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition disabled:opacity-50"
+      >
+        {loading ? "Trying again..." : "Try again"}
+      </button>
+    </div>
   )}
   {connection === "reconnecting" && !finished && (
     <p className="mt-2 text-amber-400">Reconnecting...</p>
@@ -271,16 +283,17 @@ const downloadPDF = () => {
   {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
           {/* Outside #paper, so it is never printed. */}
-          {finished && paper && (
+          {showPaper && (
             <p className="max-w-4xl mx-auto mb-4 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
               AI-generated. Check every question before using it.
             </p>
           )}
+          {(working || showPaper) && (
           <div
             id="paper"
             className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
           >
-            {assignmentId && !finished && connection !== "missing" ? (
+            {working ? (
               <div className="flex flex-col items-center justify-center py-20">
                 <div className="h-12 w-12 rounded-full border-4 border-orange-500 border-t-transparent animate-spin"></div>
 
@@ -393,6 +406,7 @@ const downloadPDF = () => {
               </>
             )}
           </div>
+          )}
         </main>
       </div>
     </div>
