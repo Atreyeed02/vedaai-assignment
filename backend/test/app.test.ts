@@ -1,4 +1,4 @@
-// The real Express app, queue, worker, Redis and MongoDB. Only Claude is faked.
+// The real Express app, queue, worker, Redis and MongoDB. Only Gemini is faked.
 // Needs REDIS_URL and TEST_MONGO_URI; skipped without them. It never reads
 // MONGO_URI or .env, which may point at real data.
 import assert from "node:assert/strict";
@@ -12,6 +12,7 @@ import mongoose from "mongoose";
 
 import type AssignmentModel from "../src/models/Assignment";
 import type * as PaperQueue from "../src/queues/paperQueue";
+import type * as GeneratePaper from "../src/ai/generatePaper";
 import type * as PaperWorker from "../src/workers/paperWorker";
 import type { Paper } from "../src/ai/paperSchema";
 import { goodPaper, request } from "./support";
@@ -24,6 +25,7 @@ const skip =
 let server: Server;
 let Assignment: typeof AssignmentModel;
 let queue: typeof PaperQueue;
+let RateLimitedError: typeof GeneratePaper.RateLimitedError;
 let startPaperWorker: typeof PaperWorker.startPaperWorker;
 
 before(async () => {
@@ -40,6 +42,7 @@ before(async () => {
   // Imported here because these read REDIS_URL as they load.
   Assignment = (await import("../src/models/Assignment")).default;
   queue = await import("../src/queues/paperQueue");
+  ({ RateLimitedError } = await import("../src/ai/generatePaper"));
   ({ startPaperWorker } = await import("../src/workers/paperWorker"));
   const app = (await import("../src/app")).default;
   server = createServer(app);
@@ -237,4 +240,18 @@ test("a paper whose worker crashed is marked failed and can be regenerated", { s
   assert.equal((await call("POST", `/assignments/${_id}/regenerate`)).status, 202);
   await until("the new paper is saved", async () => (await reload(_id)).status === "completed");
   await next.close();
+});
+
+test("a rate-limited job waits as long as Google asked before trying again", { skip }, async () => {
+  const calledAt: number[] = [];
+  const worker = startPaperWorker(async () => {
+    calledAt.push(Date.now());
+    if (calledAt.length === 1) throw new RateLimitedError("slow down", 700);
+    return goodPaper();
+  });
+  const { body } = await call("POST", "/assignments", input);
+  await until("the paper is saved", async () => (await reload(body.data._id)).status === "completed");
+  await worker.close();
+  const waited = calledAt[1] - calledAt[0];
+  assert.ok(waited >= 700 && waited < 1700, `waited ${waited}ms`); // not the usual 2000
 });

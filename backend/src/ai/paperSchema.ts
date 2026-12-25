@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 // What a teacher may ask for. Checked before a job is queued, because every
-// job costs money at the LLM provider.
+// job uses up some of the free daily quota.
 export const MAX_QUESTIONS = 60;
 
 export const questionTypeSchema = z.object({

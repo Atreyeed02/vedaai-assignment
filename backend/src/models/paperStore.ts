@@ -19,8 +19,8 @@ export async function saveForJob(
   return matchedCount === 1;
 }
 
-// A job reports at every step and one Claude call is cut off after 2 minutes,
-// so 10 silent minutes means the job is lost, or still waiting for a worker.
+// A job reports at every step and one Gemini call is cut off after 2 minutes
+// and a retry waits at most 5, so 10 silent minutes means the job is lost, or still waiting for a worker.
 const STUCK_AFTER_MS = 10 * 60 * 1000;
 
 /**

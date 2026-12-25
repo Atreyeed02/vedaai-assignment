@@ -5,7 +5,7 @@ import type { PaperRequest } from "../ai/paperSchema";
 import { publishPaperEvent } from "../events/paperEvents";
 import Assignment from "../models/Assignment";
 import { saveForJob } from "../models/paperStore";
-import { PaperJobData, QUEUE_NAME } from "../queues/paperQueue";
+import { PaperJobData, QUEUE_NAME, retryDelay } from "../queues/paperQueue";
 import { redisConnection } from "../redis";
 import { Deps, processPaperJob, report } from "./processPaperJob";
 
@@ -24,6 +24,7 @@ export function startPaperWorker(
   const worker = new Worker<PaperJobData>(QUEUE_NAME, (job) => processPaperJob(job, deps), {
     connection: redisConnection,
     concurrency: 2,
+    settings: { backoffStrategy: retryDelay },
     ...options,
   });
 
