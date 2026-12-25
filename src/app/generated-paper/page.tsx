@@ -71,6 +71,7 @@ function PaperView() {
 
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [connection, setConnection] = useState<"ok" | "reconnecting" | "missing">("ok");
 
   // LIVE STATUS
   // Runs first with no job, to ask the server which one is current, and again
@@ -79,6 +80,14 @@ function PaperView() {
     if (!assignmentId || finished) return;
 
     let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    // Losing the connection says nothing about the job, so never call it failed.
+    const reconnect = () => {
+      setConnection("reconnecting");
+      clearTimeout(retry);
+      retry = setTimeout(sync, 3000);
+    };
 
     const onStatus = (event: PaperUpdate) => setState((s) => applyEvent(s, event));
 
@@ -86,22 +95,29 @@ function PaperView() {
     // update sent before we joined is already in the answer.
     const sync = async () => {
       try {
-        if (jobId) await socket.emitWithAck("watch-job", jobId);
-        const { data } = await api.get(`/assignments/${assignmentId}`);
-        if (active) setState((s) => applyFetched(s, data.data, jobId));
+        if (jobId) await socket.timeout(5000).emitWithAck("watch-job", jobId);
+        const { data } = await api.get(`/assignments/${assignmentId}`, { timeout: 10_000 });
+        if (!active) return;
+        clearTimeout(retry);
+        setConnection("ok");
+        setState((s) => applyFetched(s, data.data, jobId));
       } catch (error) {
-        console.error("Could not load the paper:", error);
-        if (active) setState((s) => ({ ...s, status: "failed" }));
+        if (!active) return;
+        if (isAxiosError(error) && error.response?.status === 404) setConnection("missing");
+        else reconnect();
       }
     };
 
     socket.on("paper-status", onStatus);
     socket.on("connect", sync); // also after a dropped connection
+    socket.on("disconnect", reconnect);
     if (!socket.connected) socket.connect();
     sync();
 
     return () => {
       active = false;
+      clearTimeout(retry);
+      socket.off("disconnect", reconnect);
       socket.off("paper-status", onStatus);
       socket.off("connect", sync);
     };
@@ -239,7 +255,9 @@ const downloadPDF = () => {
           {/* PAPER */}
           <div className="mb-4">
   <p className="text-lg font-semibold text-white">
-    Status: {status ?? (assignmentId ? "loading" : "no paper selected")}
+    Status: {connection === "missing"
+      ? "paper not found"
+      : status ?? (assignmentId ? "loading" : "no paper selected")}
   </p>
   {status === "failed" && (
     <p className="mt-2 text-red-400">
@@ -248,13 +266,16 @@ const downloadPDF = () => {
         : "Generation failed. Please try Regenerate."}
     </p>
   )}
+  {connection === "reconnecting" && !finished && (
+    <p className="mt-2 text-amber-400">Reconnecting...</p>
+  )}
   {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
           <div
             id="paper"
             className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
           >
-            {assignmentId && !finished ? (
+            {assignmentId && !finished && connection !== "missing" ? (
               <div className="flex flex-col items-center justify-center py-20">
                 <div className="h-12 w-12 rounded-full border-4 border-orange-500 border-t-transparent animate-spin"></div>
 
