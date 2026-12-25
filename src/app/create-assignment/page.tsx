@@ -254,6 +254,10 @@ export default function CreateAssignment() {
                       title="Assignment Details"
                     />
 
+                    <p className="mb-5 text-sm text-amber-400">
+                      For teachers. Don&apos;t enter student names or personal information.
+                    </p>
+
                     <div className="grid md:grid-cols-2 gap-5">
                       <FormField
                         label="Assignment Title"
