@@ -1,7 +1,7 @@
 import axios from "axios";
 
 // The backend's address, without /api. The socket uses it too.
-// Without NEXT_PUBLIC_API_URL, development must not spend money on the live one.
+// Without NEXT_PUBLIC_API_URL, development must not use up the live one's quota.
 const DEFAULT_URL =
   process.env.NODE_ENV === "development"
     ? "http://localhost:5000"

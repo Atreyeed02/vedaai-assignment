@@ -1,5 +1,5 @@
 # API and worker as separate processes: cp backend/.env.example backend/.env,
-# add ANTHROPIC_API_KEY, then `docker compose up --build`.
+# add GEMINI_API_KEY, then `docker compose up --build`.
 x-backend: &backend
   build: ./backend
   env_file: ./backend/.env

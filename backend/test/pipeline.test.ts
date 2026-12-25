@@ -1,4 +1,4 @@
-// The real queue, worker, Redis pub/sub and Socket.IO. Only the LLM and
+// The real queue, worker, Redis pub/sub and Socket.IO. Only Gemini and
 // MongoDB are faked. Needs REDIS_URL; skipped without it.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -33,7 +33,7 @@ before(async () => {
   }
 });
 
-/** Runs one job against scripted LLM outcomes; returns everything observable. */
+/** Runs one job against scripted Gemini outcomes; returns everything observable. */
 async function run(outcomes: (Paper | Error)[], publish = publishPaperEvent) {
   const name = `test-${randomUUID()}`;
   const redis = newRedis();
