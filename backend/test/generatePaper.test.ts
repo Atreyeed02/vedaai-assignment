@@ -1,32 +1,45 @@
 import assert from "node:assert/strict";
+import { createServer, IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import Anthropic from "@anthropic-ai/sdk";
+import { inspect } from "node:util";
 
 import {
+  createGemini,
+  Gemini,
   generatePaper,
   InvalidPaperError,
-  LLMClient,
   PermanentGenerationError,
+  RateLimitedError,
 } from "../src/ai/generatePaper";
 import { assignmentInputSchema } from "../src/ai/paperSchema";
 import Assignment from "../src/models/Assignment";
 import { goodPaper, request } from "./support";
 
-function fakeLLM(text: string, stop_reason = "end_turn"): LLMClient {
-  return {
-    messages: { create: async () => ({ stop_reason, content: [{ type: "text", text }] }) as never },
-  };
-}
-const failingLLM = (error: unknown): LLMClient => ({
-  messages: { create: async () => Promise.reject(error) },
+type Reply = Awaited<ReturnType<Gemini["interactions"]["create"]>>;
+const answering = (reply: Reply): Gemini => ({ interactions: { create: async () => reply } });
+const saying = (output_text: string) => answering({ status: "completed", output_text });
+const failing = (status: number | undefined, code?: string, headers?: Headers): Gemini => ({
+  interactions: {
+    create: async () => {
+      throw Object.assign(new Error("from Google"), { status, error: { error: { code } }, headers });
+    },
+  },
 });
 
+/** Resolves to the error, so tests can look at its kind and its details. */
+const errorFrom = (gemini: Gemini) =>
+  generatePaper(request, gemini).then(
+    () => assert.fail("expected an error"),
+    (error) => error
+  );
+
 test("a paper matching the request is returned", async () => {
-  const paper = await generatePaper(request, fakeLLM(JSON.stringify(goodPaper())));
+  const paper = await generatePaper(request, saying(JSON.stringify(goodPaper())));
   assert.deepEqual(paper, goodPaper());
 });
 
-test("unusable responses are InvalidPaperError, so the job retries", async () => {
+test("cut-off or invalid output is InvalidPaperError, so the job retries", async () => {
   const missing = goodPaper();
   missing.sections[0].questions.pop();
   const wrongMarks = goodPaper();
@@ -34,22 +47,141 @@ test("unusable responses are InvalidPaperError, so the job retries", async () =>
   const noOptions = goodPaper();
   noOptions.sections[0].questions[0].options = [];
 
-  for (const text of ["Sure! Here is", "{}", ...[missing, wrongMarks, noOptions].map((p) => JSON.stringify(p))]) {
-    await assert.rejects(generatePaper(request, fakeLLM(text)), InvalidPaperError);
+  for (const text of ["Sure! Here is", "", "{}", ...[missing, wrongMarks, noOptions].map((p) => JSON.stringify(p))]) {
+    assert.ok((await errorFrom(saying(text))) instanceof InvalidPaperError, text);
   }
-  await assert.rejects(generatePaper(request, fakeLLM("{", "max_tokens")), InvalidPaperError);
+  for (const status of ["incomplete", "requires_continuation"]) {
+    const cutOff = answering({ status, output_text: JSON.stringify(goodPaper()) });
+    assert.ok((await errorFrom(cutOff)) instanceof InvalidPaperError, status);
+  }
 });
 
-test("a bad key is permanent; rate limits and outages are not", async () => {
-  const apiError = (status: number) =>
-    Anthropic.APIError.generate(status, { error: {} }, "x", new Headers());
-  await assert.rejects(generatePaper(request, failingLLM(apiError(401))), PermanentGenerationError);
-  for (const status of [429, 500, 529]) {
-    await assert.rejects(
-      generatePaper(request, failingLLM(apiError(status))),
-      (e) => !(e instanceof PermanentGenerationError)
-    );
+test("a bad key, a bad request and blocked content fail at once", async () => {
+  for (const [status, code] of [
+    [401, "authentication"],
+    [400, "invalid_request"],
+    [402, "payment_required"],
+    [403, "permission_denied"],
+    [404, "model_not_found"],
+    [501, "unimplemented"],
+  ] as const) {
+    assert.ok((await errorFrom(failing(status, code))) instanceof PermanentGenerationError, code);
   }
+  for (const code of ["safety", "prohibited_content", "blocklist", "recitation", "content_blocked"]) {
+    // Google may report a block as an HTTP error or inside a normal answer.
+    assert.ok((await errorFrom(failing(500, code))) instanceof PermanentGenerationError, code);
+    const blocked = answering({ status: "failed", errors: [{ code }] });
+    assert.ok((await errorFrom(blocked)) instanceof PermanentGenerationError, code);
+  }
+});
+
+test("timeouts, lost connections and server errors are retried", async () => {
+  const gemini = [
+    failing(undefined), // no HTTP answer at all
+    failing(408),
+    failing(500, "api_error"),
+    failing(503, "service_unavailable"),
+    failing(504, "deadline_exceeded"),
+    answering({ status: "failed", errors: [{ code: "api_error" }] }),
+  ];
+  for (const g of gemini) assert.ok(!((await errorFrom(g)) instanceof PermanentGenerationError));
+});
+
+test("a per-minute limit waits as long as Google says, or a minute", async () => {
+  const wait = async (headers?: Headers, code = "rate_limit_exceeded") => {
+    const error = await errorFrom(failing(429, code, headers));
+    assert.ok(error instanceof RateLimitedError);
+    return error.retryAfterMs;
+  };
+  assert.equal(await wait(new Headers({ "retry-after": "37" })), 37_000);
+  assert.equal(await wait(new Headers({ "retry-after-ms": "1500" })), 1500);
+  assert.equal(await wait(), 60_000);
+  assert.equal(await wait(undefined, "too_many_requests"), 60_000);
+  // Longer than this and Regenerate would treat the job as stuck.
+  assert.equal(await wait(new Headers({ "retry-after": "86400" })), 5 * 60_000);
+});
+
+test("a used-up daily quota fails at once with a message for the teacher", async () => {
+  const error = await errorFrom(failing(429, "quota_exceeded"));
+  assert.ok(error instanceof PermanentGenerationError);
+  assert.equal(error.userMessage, "Today's free limit is reached, try again tomorrow");
+});
+
+// The real Google SDK, talking to a local stand-in for Google.
+async function withFakeGoogle(
+  status: number,
+  body: unknown,
+  check: (gemini: Gemini, requests: { url: string; headers: IncomingMessage["headers"]; body: any }[]) => Promise<void>
+) {
+  const requests: { url: string; headers: IncomingMessage["headers"]; body: any }[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    requests.push({ url: req.url!, headers: req.headers, body: JSON.parse(text) });
+    if (status === 0) return; // never answers
+    res.writeHead(status, { "content-type": "application/json", "retry-after-ms": "1" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const url = `http://localhost:${(server.address() as AddressInfo).port}`;
+  try {
+    await check(createGemini("SECRET-KEY", url), requests);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+test("the SDK sends one request, with the key only in a header and storage off", async () => {
+  const answer = {
+    id: "1",
+    status: "completed",
+    steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(goodPaper()) }] }],
+  };
+  await withFakeGoogle(200, answer, async (gemini, requests) => {
+    assert.deepEqual(await generatePaper(request, gemini), goodPaper());
+    assert.equal(requests.length, 1);
+    const [sent] = requests;
+    assert.equal(sent.headers["x-goog-api-key"], "SECRET-KEY");
+    assert.ok(!sent.url.includes("SECRET-KEY"));
+    assert.equal(sent.body.store, false);
+    assert.equal(sent.body.response_format.mime_type, "application/json");
+    assert.equal(sent.body.response_format.schema.type, "object");
+  });
+});
+
+test("the SDK never retries or continues by itself, so every call is counted", async () => {
+  for (const status of [429, 500, 503]) {
+    await withFakeGoogle(status, { error: { code: "service_unavailable" } }, async (gemini, requests) => {
+      await errorFrom(gemini);
+      assert.equal(requests.length, 1, `HTTP ${status}`);
+    });
+  }
+  const unfinished = { id: "1", status: "requires_continuation", continuation_token: "more", steps: [] };
+  await withFakeGoogle(200, unfinished, async (gemini, requests) => {
+    assert.ok((await errorFrom(gemini)) instanceof InvalidPaperError);
+    assert.equal(requests.length, 1);
+  });
+});
+
+test("the key never appears in an error, even if Google repeats it", async () => {
+  const body = { error: { code: "authentication", message: "Bad key SECRET-KEY" } };
+  await withFakeGoogle(401, body, async (gemini) => {
+    const error = await errorFrom(gemini);
+    assert.ok(error instanceof PermanentGenerationError);
+    // what console.error prints, at any depth
+    assert.ok(!inspect(error, { depth: Infinity, showHidden: true }).includes("SECRET-KEY"));
+  });
+});
+
+test("a silent Gemini times out and is retried", async () => {
+  await withFakeGoogle(0, null, async (gemini, requests) => {
+    const started = Date.now();
+    const error = await generatePaper(request, gemini, 300).catch((e) => e);
+    assert.ok(error instanceof Error && !(error instanceof PermanentGenerationError));
+    assert.ok(Date.now() - started < 3000);
+    assert.equal(requests.length, 1);
+  });
 });
 
 test("oversized and malformed requests are refused before queueing", () => {
