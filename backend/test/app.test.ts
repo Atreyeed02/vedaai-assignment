@@ -213,3 +213,28 @@ test("a job that already saved its paper doesn't pay again if BullMQ reruns it",
   assert.equal(calls, 0);
   assert.equal((await reload(doc._id)).generatedPaper.sections[0].title, "saved");
 });
+
+test("a paper whose worker crashed is marked failed and can be regenerated", { skip }, async () => {
+  const created = await call("POST", "/assignments", input);
+  const { _id } = created.body.data;
+  // BullMQ notices a crash when a job's lock expires; make that quick here.
+  const quick = { lockDuration: 300, stalledInterval: 200, maxStalledCount: 0 };
+
+  let started = false;
+  const crashing = startPaperWorker(() => {
+    started = true;
+    return new Promise<Paper>(() => {}); // never answers
+  }, quick);
+  await until("the job is running", async () => started);
+  await crashing.close(true); // gone without finishing, like a killed process
+
+  const next = startPaperWorker(async () => goodPaper(), quick);
+  const job = (await queue.paperQueue.getJob(created.body.jobId))!;
+  await until("BullMQ gives up on the job", async () => (await job.getState()) === "failed");
+  await new Promise((resolve) => setTimeout(resolve, 200)); // time to record it
+  assert.equal((await reload(_id)).status, "failed");
+
+  assert.equal((await call("POST", `/assignments/${_id}/regenerate`)).status, 202);
+  await until("the new paper is saved", async () => (await reload(_id)).status === "completed");
+  await next.close();
+});

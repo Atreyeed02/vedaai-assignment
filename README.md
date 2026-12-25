@@ -25,7 +25,11 @@ request, and the browser updates live.
 | Third failed attempt | Marked `failed` for good |
 
 Retries wait 2s, then 4s. The Anthropic SDK's own retries are off, so a job
-makes at most three calls.
+normally makes at most three calls. If a worker crashes mid-job, BullMQ reruns
+that job once without counting it as an attempt, so the limit is then four. A
+second crash marks the paper `failed`.
+
+A paper that has had no update for 10 minutes can be regenerated.
 
 ## Stack
 
