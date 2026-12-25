@@ -93,4 +93,3 @@ variables are not set are skipped. `MONGO_URI` is never used.
   used by, under-18s. This one is for teachers, not students.
 - If MongoDB fails just as a finished paper is saved, the job retries and uses
   another call.
-- Files added in the form are not uploaded or used yet.

@@ -9,7 +9,6 @@ import Sidebar from "@/components/layout/sidebar";
 import BottomNav from "@/components/layout/bottom-nav";
 
 import { ProgressBar } from "@/components/ui/progress-bar";
-import FileDropzone from "@/components/ui/file-dropzone";
 import QuestionBuilder from "@/components/assignment/question-builder";
 
 import { useAssignmentStore } from "@/store/assignment-store";
@@ -25,18 +24,16 @@ import {
   ChevronLeft,
   Check,
   FileText,
-  Upload,
   HelpCircle,
   ClipboardCheck,
 } from "lucide-react";
 
-const STEPS = ["Details", "Resources", "Questions", "Review"];
+const STEPS = ["Details", "Questions", "Review"];
 
 export default function CreateAssignment() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [currentStep, setCurrentStep] = useState(0);
-  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
   const [publishing, setPublishing] = useState(false);
 
   // Zustand Store
@@ -298,20 +295,6 @@ export default function CreateAssignment() {
               {currentStep === 1 && (
                 <Card>
                   <SectionTitle
-                    icon={<Upload className="h-5 w-5" />}
-                    title="Upload Resources"
-                  />
-
-                  <FileDropzone
-  onFilesChange={setUploadedFiles}
-/>
-                </Card>
-              )}
-
-              {/* STEP 3 */}
-              {currentStep === 2 && (
-                <Card>
-                  <SectionTitle
                     icon={<HelpCircle className="h-5 w-5" />}
                     title="Question Builder"
                   />
@@ -320,8 +303,8 @@ export default function CreateAssignment() {
                 </Card>
               )}
 
-              {/* STEP 4 */}
-              {currentStep === 3 && (
+              {/* STEP 3 */}
+              {currentStep === 2 && (
                 <Card>
                   <SectionTitle
                     icon={<FileText className="h-5 w-5" />}
@@ -342,11 +325,6 @@ export default function CreateAssignment() {
                     <ReviewItem
                       title="Instructions"
                       value={instructions}
-                    />
-
-                    <ReviewItem
-                      title="Uploaded Files"
-                      value={`${uploadedFiles.length} files uploaded`}
                     />
                   </div>
                 </Card>
