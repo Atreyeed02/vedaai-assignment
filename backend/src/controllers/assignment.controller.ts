@@ -35,24 +35,3 @@ export const createAssignment = async (
     });
   }
 };
-
-export const getAssignments = async (
-  req: Request,
-  res: Response
-) => {
-  try {
-    const assignments = await Assignment.find().sort({
-      createdAt: -1,
-    });
-
-    res.status(200).json({
-      success: true,
-      data: assignments,
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch assignments",
-    });
-  }
-};

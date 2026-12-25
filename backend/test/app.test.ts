@@ -1,0 +1,96 @@
+// The real Express app, queue, worker, Redis and MongoDB. Only Claude is faked.
+// Needs REDIS_URL and TEST_MONGO_URI; skipped without them. It never reads
+// MONGO_URI or .env, which may point at real data.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, IncomingMessage, request as httpRequest, Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { text as readAll } from "node:stream/consumers";
+import { after, before, beforeEach, test } from "node:test";
+import mongoose from "mongoose";
+
+import type AssignmentModel from "../src/models/Assignment";
+import type * as PaperQueue from "../src/queues/paperQueue";
+import type * as PaperWorker from "../src/workers/paperWorker";
+import { goodPaper, request } from "./support";
+
+const skip =
+  process.env.REDIS_URL && process.env.TEST_MONGO_URI
+    ? false
+    : "set REDIS_URL and TEST_MONGO_URI to run";
+
+let server: Server;
+let Assignment: typeof AssignmentModel;
+let queue: typeof PaperQueue;
+let startPaperWorker: typeof PaperWorker.startPaperWorker;
+
+before(async () => {
+  if (skip) return;
+  // Its own Redis database number, so it can't take jobs from a running app.
+  const redis = new URL(process.env.REDIS_URL as string);
+  redis.pathname = "/15";
+  process.env.REDIS_URL = redis.toString();
+  // A new database each run: dropping it afterwards can't touch anything else.
+  await mongoose.connect(process.env.TEST_MONGO_URI as string, {
+    dbName: `vedaai_test_${randomUUID()}`,
+  });
+
+  // Imported here because these read REDIS_URL as they load.
+  Assignment = (await import("../src/models/Assignment")).default;
+  queue = await import("../src/queues/paperQueue");
+  ({ startPaperWorker } = await import("../src/workers/paperWorker"));
+  const app = (await import("../src/app")).default;
+  server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+});
+
+beforeEach(async () => {
+  if (!skip) await queue.paperQueue.obliterate({ force: true });
+});
+
+after(async () => {
+  if (skip) return;
+  server.close();
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+  await queue.paperQueue.close();
+  (await import("../src/redis")).redisConnection.disconnect();
+});
+
+const input = { ...request, dueDate: "2027-01-10" };
+
+// Plain http, because fetch followed by --test-force-exit crashes Node on Windows.
+async function call(method: string, path: string, body?: unknown) {
+  const { port } = server.address() as AddressInfo;
+  const req = httpRequest({
+    port,
+    method,
+    path: `/api${path}`,
+    agent: false,
+    headers: {
+      "Content-Type": "application/json",
+      // a new client each time, so tests don't share a rate limit
+      "X-Forwarded-For": `10.${[0, 0, 0].map(() => Math.floor(Math.random() * 256)).join(".")}`,
+    },
+  });
+  req.end(body === undefined ? undefined : JSON.stringify(body));
+  const [response] = (await once(req, "response")) as [IncomingMessage];
+  const text = await readAll(response);
+  return { status: response.statusCode, body: text.startsWith("{") ? JSON.parse(text) : text };
+}
+
+async function until(what: string, check: () => Promise<unknown>) {
+  const deadline = Date.now() + 8000;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting until ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+test("assignment ids are random and the public list is gone", { skip }, async () => {
+  const created = await call("POST", "/assignments", input);
+  assert.equal(created.status, 201);
+  assert.match(created.body.data._id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal((await call("GET", "/assignments")).status, 404);
+});

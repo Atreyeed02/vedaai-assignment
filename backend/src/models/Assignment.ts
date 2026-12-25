@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import mongoose from "mongoose";
 
 const QuestionTypeSchema = new mongoose.Schema({
@@ -19,6 +20,10 @@ const QuestionTypeSchema = new mongoose.Schema({
 
 const AssignmentSchema = new mongoose.Schema(
   {
+    // Random, because there is no login: knowing the id is what lets someone
+    // open a paper, and MongoDB's own ids can be guessed from one another.
+    _id: { type: String, default: () => randomUUID() },
+
     title: {
       type: String,
       required: true,
