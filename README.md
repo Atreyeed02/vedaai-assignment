@@ -101,7 +101,8 @@ variables are not set are skipped. `MONGO_URI` is never used.
 - The AI makes mistakes, so a teacher must check every question. The code checks
   a paper's structure, not whether its answers are right. In our tests some
   maths Multiple Choice questions had more than one correct option, although the
-  prompt forbids it.
+  prompt forbids it. With the current prompt, one test paper had 1 such question
+  out of 15.
 - No login. Assignment ids are random, but anyone with a paper's link can open
   and regenerate it.
 - The home page shows sample data, and most of the sidebar links have no page yet.
