@@ -12,6 +12,7 @@ import mongoose from "mongoose";
 
 import type AssignmentModel from "../src/models/Assignment";
 import type * as PaperQueue from "../src/queues/paperQueue";
+import type * as DailyLimit from "../src/ai/dailyLimit";
 import type * as GeneratePaper from "../src/ai/generatePaper";
 import type * as PaperWorker from "../src/workers/paperWorker";
 import type { Paper } from "../src/ai/paperSchema";
@@ -25,6 +26,7 @@ const skip =
 let server: Server;
 let Assignment: typeof AssignmentModel;
 let queue: typeof PaperQueue;
+let reserveDailyCall: typeof DailyLimit.reserveDailyCall;
 let RateLimitedError: typeof GeneratePaper.RateLimitedError;
 let startPaperWorker: typeof PaperWorker.startPaperWorker;
 
@@ -42,6 +44,7 @@ before(async () => {
   // Imported here because these read REDIS_URL as they load.
   Assignment = (await import("../src/models/Assignment")).default;
   queue = await import("../src/queues/paperQueue");
+  ({ reserveDailyCall } = await import("../src/ai/dailyLimit"));
   ({ RateLimitedError } = await import("../src/ai/generatePaper"));
   ({ startPaperWorker } = await import("../src/workers/paperWorker"));
   const app = (await import("../src/app")).default;
@@ -50,7 +53,13 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  if (!skip) await queue.paperQueue.obliterate({ force: true });
+  if (skip) return;
+  await queue.paperQueue.obliterate({ force: true });
+  // Database 15 is only for tests. Start each one with no calls counted.
+  const { redisConnection } = await import("../src/redis");
+  const counts = await redisConnection.keys("gemini-calls:*");
+  if (counts.length > 0) await redisConnection.del(counts);
+  process.env.GEMINI_DAILY_LIMIT = "100";
 });
 
 after(async () => {
@@ -254,4 +263,40 @@ test("a rate-limited job waits as long as Google asked before trying again", { s
   await worker.close();
   const waited = calledAt[1] - calledAt[0];
   assert.ok(waited >= 700 && waited < 1700, `waited ${waited}ms`); // not the usual 2000
+});
+
+test("the daily limit holds for simultaneous calls and resets at midnight Pacific", { skip }, async () => {
+  const { redisConnection } = await import("../src/redis");
+  process.env.GEMINI_DAILY_LIMIT = "3";
+  const lateEvening = new Date("2027-01-10T07:59:00Z"); // 23:59 in California
+  const attempts = await Promise.allSettled(
+    Array.from({ length: 10 }, () => reserveDailyCall(redisConnection, lateEvening))
+  );
+  assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 3);
+  const refused = attempts.find((a) => a.status === "rejected") as PromiseRejectedResult;
+  assert.equal(refused.reason.userMessage, "Today's free limit is reached, try again tomorrow");
+
+  await reserveDailyCall(redisConnection, new Date("2027-01-10T08:01:00Z")); // 00:01
+});
+
+test("a limit that isn't a number falls back to the default instead of no limit", { skip }, async () => {
+  const { redisConnection } = await import("../src/redis");
+  process.env.GEMINI_DAILY_LIMIT = "lots";
+  const attempts = await Promise.allSettled(
+    Array.from({ length: 30 }, () => reserveDailyCall(redisConnection))
+  );
+  assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 15);
+});
+
+test("retries count towards the daily limit, and a job over it fails without calling", { skip }, async () => {
+  process.env.GEMINI_DAILY_LIMIT = "2";
+  let calls = 0;
+  const worker = startPaperWorker(async () => {
+    calls++;
+    throw new RateLimitedError("slow down", 20);
+  });
+  const { body } = await call("POST", "/assignments", input);
+  await until("the job fails", async () => (await reload(body.data._id)).status === "failed");
+  await worker.close();
+  assert.equal(calls, 2); // the third attempt was refused before reaching Gemini
 });

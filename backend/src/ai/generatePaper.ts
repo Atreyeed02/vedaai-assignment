@@ -14,6 +14,8 @@ export class PermanentGenerationError extends Error {
   }
 }
 
+export const DAILY_LIMIT_MESSAGE = "Today's free limit is reached, try again tomorrow";
+
 /** Google's per-minute limit. Worth another attempt, but only after a wait. */
 export class RateLimitedError extends Error {
   constructor(message: string, readonly retryAfterMs: number) {
@@ -129,7 +131,7 @@ function classify(status?: number, code?: string, headers?: Headers): Error {
   const what = `Gemini: ${status ?? "no HTTP status"} ${code ?? "no error code"}`;
 
   if (code === "quota_exceeded") {
-    return new PermanentGenerationError(what, "Today's free limit is reached, try again tomorrow");
+    return new PermanentGenerationError(what, DAILY_LIMIT_MESSAGE);
   }
   if (code && BLOCKED.has(code)) return new PermanentGenerationError(what);
   if (status === 429) return new RateLimitedError(what, retryAfterMs(headers));

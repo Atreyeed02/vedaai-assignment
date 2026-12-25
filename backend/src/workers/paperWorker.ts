@@ -1,5 +1,6 @@
 import { Worker, WorkerOptions } from "bullmq";
 
+import { reserveDailyCall } from "../ai/dailyLimit";
 import { generatePaper } from "../ai/generatePaper";
 import type { PaperRequest } from "../ai/paperSchema";
 import { publishPaperEvent } from "../events/paperEvents";
@@ -18,7 +19,11 @@ export function startPaperWorker(
     // questionTypes were validated by assignmentInputSchema when saved
     load: async (id) => (await Assignment.findById(id).lean()) as PaperRequest | null,
     save: saveForJob,
-    generate,
+    // Counted here, so every attempt counts, whether or not it succeeds.
+    generate: async (request) => {
+      await reserveDailyCall(redisConnection);
+      return generate(request);
+    },
     publish: (event) => publishPaperEvent(redisConnection, event),
   };
   const worker = new Worker<PaperJobData>(QUEUE_NAME, (job) => processPaperJob(job, deps), {
