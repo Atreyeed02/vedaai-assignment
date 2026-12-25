@@ -126,7 +126,7 @@ export default function CreateAssignment() {
     //   "[TEMPORARY DEBUG] Redirecting to /generated-paper"
     //  );
 
-    window.location.href = `/generated-paper?jobId=${response.data.jobId}`;
+    window.location.href = `/generated-paper?assignmentId=${response.data.data._id}`;
 
   } catch (error: unknown) {
   console.error("Failed to publish assignment", error);

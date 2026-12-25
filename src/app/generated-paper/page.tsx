@@ -1,30 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { isAxiosError } from "axios";
 
 import Sidebar from "@/components/layout/sidebar";
 import DashboardHeader from "@/components/dashboard/dashboard-header";
 
 import { api } from "@/lib/api";
+import {
+  applyEvent,
+  applyFetched,
+  initialState,
+  isFinished,
+  PaperUpdate,
+  startJob,
+} from "@/lib/paper-state";
 import { socket } from "@/lib/socket";
-
-// TYPES
-type Question = {
-  question: string;
-  options?: string[];
-  marks: number;
-};
-
-type Section = {
-  title: string;
-  difficulty: string;
-  instruction: string;
-  questions: Question[];
-};
-
-type Paper = {
-  sections: Section[];
-};
 
 // DIFFICULTY BADGE
 const getDifficultyBadge = (difficulty: string) => {
@@ -59,78 +51,61 @@ const getDifficultyBadge = (difficulty: string) => {
   }
 };
 
+// useSearchParams needs a Suspense boundary when the page is prerendered.
 export default function GeneratedPaperPage() {
+  return (
+    <Suspense>
+      <PaperView />
+    </Suspense>
+  );
+}
+
+function PaperView() {
+  // The URL holds the assignment, which never changes. Its current job does,
+  // on every Regenerate, so that comes from the server.
+  const assignmentId = useSearchParams().get("assignmentId");
+
+  const [state, setState] = useState(initialState);
+  const { jobId, status, paper } = state;
+  const finished = isFinished(status);
+
   const [loading, setLoading] = useState(false);
-
-  const [jobId, setJobId] = useState<string | null>(null);
-
-  const [generating, setGenerating] = useState(false);
-
-  const [status, setStatus] = useState("queued");
-
-  const [paper, setPaper] = useState<Paper>({
-    sections: [],
-  });
-
-  // GET JOB ID
-  useEffect(() => {
-    const params = new URLSearchParams(
-      window.location.search
-    );
-
-    const id = params.get("jobId");
-
-    if (id) {
-      setJobId(id);
-
-      setGenerating(true);
-    }
-  }, []);
+  const [notice, setNotice] = useState("");
 
   // LIVE STATUS
+  // Runs first with no job, to ask the server which one is current, and again
+  // for each job. Nothing is left to follow once a job has finished.
   useEffect(() => {
-    if (!jobId) return;
+    if (!assignmentId || finished) return;
 
     let active = true;
 
-    const show = (next: string, nextPaper?: Paper) => {
-      setStatus(next);
-      if (next === "completed" && nextPaper) setPaper(nextPaper);
-      setGenerating(next !== "completed" && next !== "failed");
-    };
+    const onStatus = (event: PaperUpdate) => setState((s) => applyEvent(s, event));
 
-    const onStatus = (event: {
-      jobId: string;
-      status: string;
-      paper?: Paper;
-    }) => {
-      if (event.jobId === jobId) show(event.status, event.paper);
-    };
-
-    // Runs on every (re)connect: join first, then fetch, so an update sent
-    // while the browser was offline is not missed.
-    const watch = async () => {
+    // Join first, then fetch. The worker saves before it publishes, so an
+    // update sent before we joined is already in the answer.
+    const sync = async () => {
       try {
-        await socket.emitWithAck("watch-job", jobId);
-        const { data } = await api.get(`/paper/status/${jobId}`);
-        if (active) show(data.status, data.paper);
+        if (jobId) await socket.emitWithAck("watch-job", jobId);
+        const { data } = await api.get(`/assignments/${assignmentId}`);
+        if (active) setState((s) => applyFetched(s, data.data, jobId));
       } catch (error) {
-        console.error("Could not load the job status:", error);
-        if (active) show("failed");
+        console.error("Could not load the paper:", error);
+        if (active) setState((s) => ({ ...s, status: "failed" }));
       }
     };
 
     socket.on("paper-status", onStatus);
-    socket.on("connect", watch);
-    if (socket.connected) watch();
-    else socket.connect();
+    socket.on("connect", sync); // also after a dropped connection
+    if (!socket.connected) socket.connect();
+    sync();
 
     return () => {
       active = false;
       socket.off("paper-status", onStatus);
-      socket.off("connect", watch);
+      socket.off("connect", sync);
     };
-  }, [jobId]);
+  }, [assignmentId, jobId, finished]);
 
   // DOWNLOAD PDF
   
@@ -191,42 +166,24 @@ const downloadPDF = () => {
 };
   // REGENERATE
   const regeneratePaper = async () => {
-  try {
-
     setLoading(true);
-
-    setGenerating(true);
-
-    setStatus("queued");
-
-    const response = await api.post(
-      "/paper/regenerate",
-      {
-        jobId,
+    setNotice("");
+    try {
+      const { data } = await api.post(`/assignments/${assignmentId}/regenerate`);
+      setState((s) => startJob(s, data.jobId));
+    } catch (error) {
+      const response = isAxiosError(error) ? error.response : undefined;
+      if (response?.status === 409) {
+        // Already running, perhaps from another tab: follow that job instead.
+        setState((s) => startJob(s, response.data.jobId));
+      } else {
+        setNotice(response?.data?.message ?? "Could not reach the server. Please try again.");
       }
-    );
-
-    if (response.data.success) {
-
-      if (response.data.jobId) {
-        setJobId(response.data.jobId);
-      }
-
+    } finally {
+      setLoading(false);
     }
+  };
 
-  } catch (error) {
-
-    console.error("Regenerate Error:", error);
-
-    setStatus("failed");
-
-    setGenerating(false);
-
-  } finally {
-
-    setLoading(false);
-  }
-};
   return (
     <div className="dark flex h-screen bg-black overflow-hidden text-white">
       <Sidebar />
@@ -268,7 +225,8 @@ const downloadPDF = () => {
 
                 <button
                   onClick={regeneratePaper}
-                  className="bg-zinc-900 border border-zinc-700 px-6 py-3 rounded-2xl text-sm font-medium hover:bg-zinc-800 transition-all duration-300"
+                  disabled={!finished || loading}
+                  className="bg-zinc-900 border border-zinc-700 px-6 py-3 rounded-2xl text-sm font-medium hover:bg-zinc-800 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {loading
                     ? "Regenerating..."
@@ -281,14 +239,22 @@ const downloadPDF = () => {
           {/* PAPER */}
           <div className="mb-4">
   <p className="text-lg font-semibold text-white">
-    Status: {status}
+    Status: {status ?? (assignmentId ? "loading" : "no paper selected")}
   </p>
+  {status === "failed" && (
+    <p className="mt-2 text-red-400">
+      {paper
+        ? "Generation failed. Your previous paper is shown below."
+        : "Generation failed. Please try Regenerate."}
+    </p>
+  )}
+  {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
           <div
             id="paper"
             className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
           >
-            {generating ? (
+            {assignmentId && !finished ? (
               <div className="flex flex-col items-center justify-center py-20">
                 <div className="h-12 w-12 rounded-full border-4 border-orange-500 border-t-transparent animate-spin"></div>
 
@@ -336,7 +302,7 @@ const downloadPDF = () => {
 
                 {/* SECTIONS */}
                 <div className="space-y-10">
-                  {paper.sections?.map(
+                  {paper?.sections.map(
                     (section, sectionIndex) => {
                       const badge =
                         getDifficultyBadge(
