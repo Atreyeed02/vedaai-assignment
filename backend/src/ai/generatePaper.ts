@@ -116,25 +116,37 @@ const BLOCKED = new Set([
 const ONE_MINUTE = 60_000;
 const LONGEST_WAIT = 5 * ONE_MINUTE; // well inside the 10 minutes after which a job counts as stuck
 
-/** Builds a new error, because the SDK's own one holds the request, key included. */
+type GoogleError = {
+  code?: string | number;
+  details?: { reason?: string; retryDelay?: string; violations?: { quotaId?: string }[] }[];
+};
+
+/**
+ * Builds a new error, because the SDK's own one holds the request, key included.
+ * Google has two formats: { error: { code: "quota_exceeded" } }, and an older
+ * [{ error: { code: 429, details: [...] } }]. Both are turned into one code.
+ */
 function toOurError(error: unknown): Error {
-  const { status, error: body, headers } = error as {
-    status?: number;
-    error?: { code?: unknown; error?: { code?: unknown } };
-    headers?: Headers;
-  };
-  const code = body?.error?.code ?? body?.code;
-  return classify(status, typeof code === "string" ? code : undefined, headers);
+  const { status, body, headers } = error as { status?: number; body?: string; headers?: Headers };
+  const google = readBody(body);
+  if (typeof google?.code === "string") return classify(status, google.code, retryAfterMs(headers));
+
+  const details = google?.details ?? [];
+  // Checked first: a used-up day comes with a short retryDelay as well.
+  const daily = details.some((d) => d.violations?.some((v) => v.quotaId?.includes("PerDay")));
+  const code = daily ? "quota_exceeded" : details.find((d) => d.reason)?.reason;
+  const delay = details.find((d) => d.retryDelay)?.retryDelay; // e.g. "34.5s"
+  return classify(status, code, retryAfterMs(headers, delay));
 }
 
-function classify(status?: number, code?: string, headers?: Headers): Error {
+function classify(status?: number, code?: string, waitMs = ONE_MINUTE): Error {
   const what = `Gemini: ${status ?? "no HTTP status"} ${code ?? "no error code"}`;
 
   if (code === "quota_exceeded") {
     return new PermanentGenerationError(what, DAILY_LIMIT_MESSAGE);
   }
   if (code && BLOCKED.has(code)) return new PermanentGenerationError(what);
-  if (status === 429) return new RateLimitedError(what, retryAfterMs(headers));
+  if (status === 429) return new RateLimitedError(what, waitMs);
 
   // The rest of 4xx, and 501, mean our key or request is wrong. 408, 409, 5xx
   // and no answer at all can clear up by themselves.
@@ -142,9 +154,22 @@ function classify(status?: number, code?: string, headers?: Headers): Error {
   return wrong || status === 501 ? new PermanentGenerationError(what) : new Error(what);
 }
 
-/** The same headers Google's SDK reads. Without them, wait out a full minute. */
-function retryAfterMs(headers?: Headers): number {
-  const ms = Number(headers?.get("retry-after-ms")) || Number(headers?.get("retry-after")) * 1000;
+/** Google's raw answer. The SDK also parses it, but loses the older format. */
+function readBody(body = ""): GoogleError | undefined {
+  try {
+    const json = JSON.parse(body);
+    return (Array.isArray(json) ? json[0] : json)?.error;
+  } catch {
+    return undefined; // no answer, or not JSON
+  }
+}
+
+/** From the headers Google's SDK reads, or the error itself, or a full minute. */
+function retryAfterMs(headers?: Headers, delay = ""): number {
+  const ms =
+    Number(headers?.get("retry-after-ms")) ||
+    Number(headers?.get("retry-after")) * 1000 ||
+    parseFloat(delay) * 1000;
   return ms > 0 ? Math.min(ms, LONGEST_WAIT) : ONE_MINUTE;
 }
 

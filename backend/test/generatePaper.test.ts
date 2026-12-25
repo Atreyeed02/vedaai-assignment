@@ -22,7 +22,7 @@ const saying = (output_text: string) => answering({ status: "completed", output_
 const failing = (status: number | undefined, code?: string, headers?: Headers): Gemini => ({
   interactions: {
     create: async () => {
-      throw Object.assign(new Error("from Google"), { status, error: { error: { code } }, headers });
+      throw Object.assign(new Error("from Google"), { status, body: JSON.stringify({ error: { code } }), headers });
     },
   },
 });
@@ -111,7 +111,8 @@ test("a used-up daily quota fails at once with a message for the teacher", async
 async function withFakeGoogle(
   status: number,
   body: unknown,
-  check: (gemini: Gemini, requests: { url: string; headers: IncomingMessage["headers"]; body: any }[]) => Promise<void>
+  check: (gemini: Gemini, requests: { url: string; headers: IncomingMessage["headers"]; body: any }[]) => Promise<void>,
+  headers: Record<string, string> = { "retry-after-ms": "1" }
 ) {
   const requests: { url: string; headers: IncomingMessage["headers"]; body: any }[] = [];
   const server = createServer(async (req, res) => {
@@ -119,7 +120,7 @@ async function withFakeGoogle(
     for await (const chunk of req) text += chunk;
     requests.push({ url: req.url!, headers: req.headers, body: JSON.parse(text) });
     if (status === 0) return; // never answers
-    res.writeHead(status, { "content-type": "application/json", "retry-after-ms": "1" });
+    res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
   });
   await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -196,4 +197,40 @@ test("the model keeps status and generatedPaper", () => {
   const doc = new Assignment({ ...request, dueDate: new Date(), status: "completed", generatedPaper: goodPaper() });
   assert.equal(doc.get("status"), "completed");
   assert.deepEqual(doc.get("generatedPaper"), goodPaper());
+});
+
+// Google sometimes answers in its older format: a list, with the facts in "details".
+const olderFormat = (code: number, status: string, details: object[]) => [
+  { error: { code, status, message: "...", details } },
+];
+const quota = (quotaId: string, retryDelay: string) =>
+  olderFormat(429, "RESOURCE_EXHAUSTED", [
+    { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId }] },
+    { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay },
+  ]);
+
+test("Google's older error format is understood too", async () => {
+  // A used-up day also comes with a short retryDelay, which must be ignored.
+  await withFakeGoogle(429, quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "34s"), async (gemini) => {
+    const error = await errorFrom(gemini);
+    assert.ok(error instanceof PermanentGenerationError);
+    assert.equal(error.userMessage, "Today's free limit is reached, try again tomorrow");
+  });
+  await withFakeGoogle(429, { error: { code: "quota_exceeded" } }, async (gemini) => {
+    assert.ok((await errorFrom(gemini)) instanceof PermanentGenerationError); // the newer one
+  });
+  const badKey = olderFormat(400, "INVALID_ARGUMENT", [{ reason: "API_KEY_INVALID" }]);
+  await withFakeGoogle(400, badKey, async (gemini) => {
+    const error = await errorFrom(gemini);
+    assert.ok(error instanceof PermanentGenerationError);
+    assert.match(error.message, /API_KEY_INVALID/); // so the log says what is wrong
+  });
+});
+
+test("the older format's per-minute limit gives the wait as text", async () => {
+  await withFakeGoogle(429, quota("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "34.5s"), async (gemini) => {
+    const error = await errorFrom(gemini);
+    assert.ok(error instanceof RateLimitedError);
+    assert.equal(error.retryAfterMs, 34_500);
+  }, {});
 });
