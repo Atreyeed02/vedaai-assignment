@@ -1,30 +1,27 @@
+import type { Server as HttpServer } from "http";
+import type IORedis from "ioredis";
 import { Server } from "socket.io";
 
-let io: Server;
+import { onPaperEvent } from "../events/paperEvents";
 
-export const initSocket = (server: import("http").Server) => {
-  io = new Server(server, {
-    cors: {
-      origin: "*",
-      methods: ["GET", "POST"],
-    },
+const room = (jobId: string) => `job:${jobId}`;
+
+export async function initSocket(server: HttpServer, subscriber: IORedis) {
+  const io = new Server(server, {
+    cors: { origin: "*", methods: ["GET", "POST"] },
   });
 
   io.on("connection", (socket) => {
-    console.log("⚡ Client connected:", socket.id);
-
-    socket.on("disconnect", () => {
-      console.log("❌ Client disconnected:", socket.id);
+    // Each browser hears about its own job, not everyone's.
+    socket.on("watch-job", async (jobId: unknown, ack?: unknown) => {
+      if (typeof jobId !== "string" || jobId.length > 100) return;
+      await socket.join(room(jobId));
+      if (typeof ack === "function") ack();
     });
   });
 
+  await onPaperEvent(subscriber, (event) => {
+    io.to(room(event.jobId)).emit("paper-status", event);
+  });
   return io;
-};
-
-export const getIO = () => {
-  if (!io) {
-    throw new Error("Socket.io not initialized");
-  }
-
-  return io;
-};
+}

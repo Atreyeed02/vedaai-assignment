@@ -1,29 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { isAxiosError } from "axios";
 
 import Sidebar from "@/components/layout/sidebar";
 import DashboardHeader from "@/components/dashboard/dashboard-header";
 
 import { api } from "@/lib/api";
+import {
+  applyEvent,
+  applyFetched,
+  initialState,
+  isFinished,
+  PaperUpdate,
+  startJob,
+} from "@/lib/paper-state";
 import { socket } from "@/lib/socket";
-
-// TYPES
-type Question = {
-  question: string;
-  marks: number;
-};
-
-type Section = {
-  title: string;
-  difficulty: string;
-  instruction: string;
-  questions: Question[];
-};
-
-type Paper = {
-  sections: Section[];
-};
+import { useSlow, WAKING_MESSAGE } from "@/lib/use-slow";
 
 // DIFFICULTY BADGE
 const getDifficultyBadge = (difficulty: string) => {
@@ -58,233 +52,120 @@ const getDifficultyBadge = (difficulty: string) => {
   }
 };
 
+// useSearchParams needs a Suspense boundary when the page is prerendered.
 export default function GeneratedPaperPage() {
+  return (
+    <Suspense>
+      <PaperView />
+    </Suspense>
+  );
+}
+
+function PaperView() {
+  // The URL holds the assignment, which never changes. Its current job does,
+  // on every Regenerate, so that comes from the server.
+  const assignmentId = useSearchParams().get("assignmentId");
+
+  const [state, setState] = useState(initialState);
+  const { jobId, status, paper, failureReason } = state;
+  const finished = isFinished(status);
+  const showPaper = finished && paper !== null;
+
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [connection, setConnection] = useState<"ok" | "reconnecting" | "missing">("ok");
+  // status is null until the server's first answer.
+  const waking = useSlow(assignmentId !== null && status === null && connection !== "missing");
+  const working = assignmentId !== null && !finished && connection !== "missing";
 
-  const [jobId, setJobId] = useState<string | null>(null);
-
-  const [generating, setGenerating] = useState(false);
-
-  const [status, setStatus] = useState("queued");
-
-  const [paper, setPaper] = useState<Paper>({
-    sections: [],
-  });
-
-  // GET JOB ID
+  // LIVE STATUS
+  // Runs first with no job, to ask the server which one is current, and again
+  // for each job. Nothing is left to follow once a job has finished.
   useEffect(() => {
-    const params = new URLSearchParams(
-      window.location.search
-    );
+    if (!assignmentId || finished) return;
 
-    const id = params.get("jobId");
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
-    if (id) {
-      setJobId(id);
-
-      setGenerating(true);
-    }
-  }, []);
-
-  // SOCKET REALTIME UPDATES
-  useEffect(() => {
-    if (!jobId) return;
-
-    socket.connect();
-
-    socket.on("paper-status", (data) => {
-      console.log("Socket Update:", data);
-
-      setStatus(data.status);
-
-      if (data.jobId !== jobId) return;
-
-      if (data.status === "completed") {
-        if (data.paper) {
-          setPaper(data.paper);
-        }
-
-        setGenerating(false);
-      }
-
-      if (data.status === "failed") {
-        setGenerating(false);
-      }
-    });
-
-    return () => {
-      socket.off("paper-status");
+    // Losing the connection says nothing about the job, so never call it failed.
+    const reconnect = () => {
+      setConnection("reconnecting");
+      clearTimeout(retry);
+      retry = setTimeout(sync, 3000);
     };
-  }, [jobId]);
 
-  // POLLING FALLBACK
-  useEffect(() => {
-    if (!jobId) return;
+    const onStatus = (event: PaperUpdate) => setState((s) => applyEvent(s, event));
 
-    let intervalId: ReturnType<typeof setInterval>;
-
-    const checkStatus = async () => {
+    // Join first, then fetch. The worker saves before it publishes, so an
+    // update sent before we joined is already in the answer.
+    const sync = async () => {
       try {
-        const response = await api.get(
-          `/paper/status/${jobId}`
-        );
-
-        const data = response.data;
-
-        if (data.success) {
-          if (data.state === "completed") {
-            if (data.result?.paper) {
-              setPaper(data.result.paper);
-            }
-
-            setStatus("completed");
-
-            setGenerating(false);
-
-            clearInterval(intervalId);
-          }
-
-          if (data.state === "failed") {
-            setStatus("failed");
-
-            setGenerating(false);
-
-            clearInterval(intervalId);
-          }
-        }
+        if (jobId) await socket.timeout(5000).emitWithAck("watch-job", jobId);
+        const { data } = await api.get(`/assignments/${assignmentId}`, { timeout: 10_000 });
+        if (!active) return;
+        clearTimeout(retry);
+        setConnection("ok");
+        setState((s) => applyFetched(s, data.data, jobId));
       } catch (error) {
-        console.error("Polling Error:", error);
-
-        setStatus("failed");
-
-        setGenerating(false);
-
-        clearInterval(intervalId);
+        if (!active) return;
+        if (isAxiosError(error) && error.response?.status === 404) setConnection("missing");
+        else reconnect();
       }
     };
 
-    checkStatus();
-
-    intervalId = setInterval(
-      checkStatus,
-      3000
-    );
+    socket.on("paper-status", onStatus);
+    socket.on("connect", sync); // also after a dropped connection
+    socket.on("disconnect", reconnect);
+    if (!socket.connected) socket.connect();
+    sync();
 
     return () => {
-      clearInterval(intervalId);
+      active = false;
+      clearTimeout(retry);
+      socket.off("disconnect", reconnect);
+      socket.off("paper-status", onStatus);
+      socket.off("connect", sync);
     };
-  }, [jobId]);
+  }, [assignmentId, jobId, finished]);
 
-  // DOWNLOAD PDF
-  
-const downloadPDF = () => {
-
-  const printContents =
-    document.getElementById(
-      "paper"
-    )?.innerHTML;
-
-  const originalContents =
-    document.body.innerHTML;
-
-  if (!printContents) return;
-
-  document.body.innerHTML = `
-    <html>
-      <head>
-        <title>Question Paper</title>
-
-        <style>
-
-          body{
-            padding:40px;
-            font-family: Arial, sans-serif;
-            background:white;
-            color:black;
-          }
-
-          .paper-container{
-            max-width:900px;
-            margin:auto;
-          }
-
-          h1,h2,h3,h4,h5,h6{
-            margin:0;
-          }
-
-        </style>
-      </head>
-
-      <body>
-
-        <div class="paper-container">
-          ${printContents}
-        </div>
-
-      </body>
-    </html>
-  `;
-
-  window.print();
-
-  document.body.innerHTML =
-    originalContents;
-
-  window.location.reload();
-};
   // REGENERATE
   const regeneratePaper = async () => {
-  try {
-
     setLoading(true);
-
-    setGenerating(true);
-
-    setStatus("queued");
-
-    const response = await api.post(
-      "/paper/regenerate",
-      {
-        jobId,
+    setNotice("");
+    try {
+      const { data } = await api.post(`/assignments/${assignmentId}/regenerate`);
+      setState((s) => startJob(s, data.jobId));
+    } catch (error) {
+      const response = isAxiosError(error) ? error.response : undefined;
+      if (response?.status === 409) {
+        // Already running, perhaps from another tab: follow that job instead.
+        setState((s) => startJob(s, response.data.jobId));
+      } else {
+        setNotice(response?.data?.message ?? "Could not reach the server. Please try again.");
       }
-    );
-
-    if (response.data.success) {
-
-      if (response.data.jobId) {
-        setJobId(response.data.jobId);
-      }
-
-      setStatus("generating");
+    } finally {
+      setLoading(false);
     }
+  };
 
-  } catch (error) {
-
-    console.error("Regenerate Error:", error);
-
-    setStatus("failed");
-
-    setGenerating(false);
-
-  } finally {
-
-    setLoading(false);
-  }
-};
   return (
-    <div className="dark flex h-screen bg-black overflow-hidden text-white">
-      <Sidebar />
+    <div className="dark flex h-screen bg-black overflow-hidden text-white print:block print:h-auto print:overflow-visible print:bg-white">
+      <div className="contents print:hidden">
+        <Sidebar />
+      </div>
 
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <DashboardHeader
-          darkMode={true}
-          setDarkMode={() => {}}
-          onMenuClick={() => {}}
-        />
+      <div className="flex-1 flex flex-col overflow-hidden print:block print:overflow-visible">
+        <div className="contents print:hidden">
+          <DashboardHeader
+            darkMode={true}
+            setDarkMode={() => {}}
+            onMenuClick={() => {}}
+          />
+        </div>
 
-        <main className="flex-1 overflow-y-auto p-6 bg-black">
+        <main className="flex-1 overflow-y-auto p-6 bg-black print:overflow-visible print:p-0 print:bg-white">
           {/* HERO */}
-          <div className="relative bg-black p-8 mb-8 border border-zinc-800">
+          <div className="relative bg-black p-8 mb-8 border border-zinc-800 print:hidden">
             <div className="relative z-10">
               <div className="flex items-center gap-3 mb-4">
                 <div className="h-3 w-3 rounded-full bg-emerald-400 animate-pulse"></div>
@@ -295,24 +176,26 @@ const downloadPDF = () => {
               </div>
 
               <h1 className="text-5xl font-black tracking-tight leading-tight">
-                Customized Question Paper Ready
+                Customized Question Paper{status === "completed" && " Ready"}
               </h1>
 
               <p className="text-zinc-400 mt-5 text-[15px] leading-7 max-w-3xl">
-                Your AI generated paper is ready.
+                {status === "completed" && "Your AI generated paper is ready."}
               </p>
 
               <div className="flex items-center gap-4 mt-7">
                 <button
-                  onClick={downloadPDF}
-                  className="bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition"
+                  onClick={() => window.print()} // the "print:" classes leave only the paper
+                  disabled={!showPaper}
+                  className="bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Download PDF
                 </button>
 
                 <button
                   onClick={regeneratePaper}
-                  className="bg-zinc-900 border border-zinc-700 px-6 py-3 rounded-2xl text-sm font-medium hover:bg-zinc-800 transition-all duration-300"
+                  disabled={!showPaper || loading}
+                  className="bg-zinc-900 border border-zinc-700 px-6 py-3 rounded-2xl text-sm font-medium hover:bg-zinc-800 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {loading
                     ? "Regenerating..."
@@ -322,24 +205,48 @@ const downloadPDF = () => {
             </div>
           </div>
 
-          {/* STATUS */}
-          <div className="mb-4">
-            <p className="text-lg font-semibold text-white">
-              Status: {status}
-            </p>
-          </div>
-
           {/* PAPER */}
-          <div className="mb-4">
+          <div className="mb-4 print:hidden">
   <p className="text-lg font-semibold text-white">
-    Status: {status}
+    Status: {connection === "missing"
+      ? "paper not found"
+      : status ?? (assignmentId ? "loading" : "no paper selected")}
   </p>
+  {status === "failed" && (
+    <div className="mt-2">
+      <p className="text-red-400">
+        {failureReason ? `${failureReason}.` : "We couldn't generate your paper."}{" "}
+        {paper && "Your previous paper is shown below."}
+      </p>
+      <button
+        onClick={regeneratePaper}
+        disabled={loading}
+        className="mt-4 bg-orange-500 px-6 py-3 rounded-2xl text-sm font-semibold text-white hover:bg-orange-600 transition disabled:opacity-50"
+      >
+        {loading ? "Trying again..." : "Try again"}
+      </button>
+    </div>
+  )}
+  {waking && (
+    <p role="status" className="mt-2 text-amber-400">{WAKING_MESSAGE}</p>
+  )}
+  {connection === "reconnecting" && !finished && !waking && (
+    <p className="mt-2 text-amber-400">Reconnecting...</p>
+  )}
+  {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
+          {/* On screen only: never printed. */}
+          {showPaper && (
+            <p className="print:hidden max-w-4xl mx-auto mb-4 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+              AI-generated. Check every question before using it.
+            </p>
+          )}
+          {(working || showPaper) && (
           <div
             id="paper"
-            className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
+            className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl print:max-w-none print:p-0 print:shadow-none print:font-[Arial,sans-serif]"
           >
-            {generating ? (
+            {working ? (
               <div className="flex flex-col items-center justify-center py-20">
                 <div className="h-12 w-12 rounded-full border-4 border-orange-500 border-t-transparent animate-spin"></div>
 
@@ -351,8 +258,8 @@ const downloadPDF = () => {
               <>
                 {/* HEADER */}
                 <div className="text-center border-b-2 border-black pb-6 mb-8">
-                  <h1 className="text-3xl font-bold uppercase">
-                    Delhi Public School
+                  <h1 className="text-xl font-bold">
+                    School: ______________________________
                   </h1>
 
                   <p className="mt-2 text-sm uppercase tracking-widest">
@@ -387,7 +294,7 @@ const downloadPDF = () => {
 
                 {/* SECTIONS */}
                 <div className="space-y-10">
-                  {paper.sections?.map(
+                  {paper?.sections.map(
                     (section, sectionIndex) => {
                       const badge =
                         getDifficultyBadge(
@@ -396,7 +303,8 @@ const downloadPDF = () => {
 
                       return (
                         <div key={sectionIndex}>
-                          <div className="flex items-center justify-between border-b pb-2 mb-4">
+                          {/* Never the last thing on a page, away from its questions. */}
+                          <div className="flex items-center justify-between border-b pb-2 mb-4 break-after-avoid">
                             <div className="flex items-center gap-3">
                               <h2 className="text-xl font-bold uppercase">
                                 {section.title}
@@ -410,7 +318,7 @@ const downloadPDF = () => {
                             </div>
                           </div>
 
-                          <p className="italic text-gray-600 mb-6">
+                          <p className="italic text-gray-600 mb-6 break-after-avoid">
                             {section.instruction}
                           </p>
 
@@ -419,7 +327,7 @@ const downloadPDF = () => {
                               (q, index) => (
                                 <div
                                   key={index}
-                                  className="flex justify-between gap-4"
+                                  className="flex justify-between gap-4 break-inside-avoid"
                                 >
                                   <div>
                                     <span className="font-bold mr-2">
@@ -427,10 +335,18 @@ const downloadPDF = () => {
                                     </span>
 
                                     {q.question}
+
+                                    {q.options && q.options.length > 0 && (
+                                      <ol className="mt-2 ml-8 list-[upper-alpha] space-y-1">
+                                        {q.options.map((option, i) => (
+                                          <li key={i}>{option}</li>
+                                        ))}
+                                      </ol>
+                                    )}
                                   </div>
 
                                   <div className="font-bold whitespace-nowrap">
-                                    [{q.marks} Marks]
+                                    [{q.marks} {q.marks === 1 ? "Mark" : "Marks"}]
                                   </div>
                                 </div>
                               )
@@ -444,6 +360,7 @@ const downloadPDF = () => {
               </>
             )}
           </div>
+          )}
         </main>
       </div>
     </div>

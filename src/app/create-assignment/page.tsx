@@ -9,11 +9,11 @@ import Sidebar from "@/components/layout/sidebar";
 import BottomNav from "@/components/layout/bottom-nav";
 
 import { ProgressBar } from "@/components/ui/progress-bar";
-import FileDropzone from "@/components/ui/file-dropzone";
 import QuestionBuilder from "@/components/assignment/question-builder";
 
 import { useAssignmentStore } from "@/store/assignment-store";
 import { api } from "@/lib/api";
+import { useSlow, WAKING_MESSAGE } from "@/lib/use-slow";
 
 import {
   ArrowLeft,
@@ -25,19 +25,18 @@ import {
   ChevronLeft,
   Check,
   FileText,
-  Upload,
   HelpCircle,
   ClipboardCheck,
 } from "lucide-react";
 
-const STEPS = ["Details", "Resources", "Questions", "Review"];
+const STEPS = ["Details", "Questions", "Review"];
 
 export default function CreateAssignment() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [currentStep, setCurrentStep] = useState(0);
-  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
   const [publishing, setPublishing] = useState(false);
+  const waking = useSlow(publishing);
 
   // Zustand Store
   const {
@@ -126,7 +125,7 @@ export default function CreateAssignment() {
     //   "[TEMPORARY DEBUG] Redirecting to /generated-paper"
     //  );
 
-    window.location.href = `/generated-paper?jobId=${response.data.jobId}`;
+    window.location.href = `/generated-paper?assignmentId=${response.data.data._id}`;
 
   } catch (error: unknown) {
   console.error("Failed to publish assignment", error);
@@ -254,6 +253,10 @@ export default function CreateAssignment() {
                       title="Assignment Details"
                     />
 
+                    <p className="mb-5 text-sm text-amber-400">
+                      For teachers. Don&apos;t enter student names or personal information.
+                    </p>
+
                     <div className="grid md:grid-cols-2 gap-5">
                       <FormField
                         label="Assignment Title"
@@ -294,20 +297,6 @@ export default function CreateAssignment() {
               {currentStep === 1 && (
                 <Card>
                   <SectionTitle
-                    icon={<Upload className="h-5 w-5" />}
-                    title="Upload Resources"
-                  />
-
-                  <FileDropzone
-  onFilesChange={setUploadedFiles}
-/>
-                </Card>
-              )}
-
-              {/* STEP 3 */}
-              {currentStep === 2 && (
-                <Card>
-                  <SectionTitle
                     icon={<HelpCircle className="h-5 w-5" />}
                     title="Question Builder"
                   />
@@ -316,8 +305,8 @@ export default function CreateAssignment() {
                 </Card>
               )}
 
-              {/* STEP 4 */}
-              {currentStep === 3 && (
+              {/* STEP 3 */}
+              {currentStep === 2 && (
                 <Card>
                   <SectionTitle
                     icon={<FileText className="h-5 w-5" />}
@@ -338,11 +327,6 @@ export default function CreateAssignment() {
                     <ReviewItem
                       title="Instructions"
                       value={instructions}
-                    />
-
-                    <ReviewItem
-                      title="Uploaded Files"
-                      value={`${uploadedFiles.length} files uploaded`}
                     />
                   </div>
                 </Card>
@@ -380,6 +364,11 @@ export default function CreateAssignment() {
               </button>
             )}
           </div>
+          {waking && (
+            <p role="status" className="max-w-5xl mx-auto mt-4 text-right text-sm text-amber-400">
+              {WAKING_MESSAGE}
+            </p>
+          )}
         </main>
 
         {/* Mobile Nav */}

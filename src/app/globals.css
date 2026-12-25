@@ -133,3 +133,14 @@
 .animate-glow {
   animation: glow 3s ease-in-out infinite;
 }
+
+/* The page itself is black, which would show if Chrome prints backgrounds. */
+@media print {
+  @page {
+    margin: 15mm;
+  }
+  html,
+  body {
+    background: white !important;
+  }
+}

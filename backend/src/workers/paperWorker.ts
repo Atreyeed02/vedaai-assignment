@@ -1,123 +1,47 @@
-import dotenv from "dotenv";
-dotenv.config();
+import { Worker, WorkerOptions } from "bullmq";
 
-import { Worker } from "bullmq";
-
+import { reserveDailyCall } from "../ai/dailyLimit";
+import { generatePaper } from "../ai/generatePaper";
+import type { PaperRequest } from "../ai/paperSchema";
+import { publishPaperEvent } from "../events/paperEvents";
 import Assignment from "../models/Assignment";
+import { saveForJob } from "../models/paperStore";
+import { PaperJobData, QUEUE_NAME, retryDelay } from "../queues/paperQueue";
 import { redisConnection } from "../redis";
-import { getIO } from "../socket";
+import { Deps, processPaperJob, report } from "./processPaperJob";
 
-new Worker(
-  "paper-generation",
-
-  async (job) => {
-
-    const { assignmentId } = job.data;
-
-    console.log("📄 Processing Job:", job.id);
-
-    // 🔥 Update DB status
-    await Assignment.findByIdAndUpdate(
-      assignmentId,
-      {
-        status: "generating",
-      }
-    );
-
-    // 🔥 Emit generating status
-    getIO().emit("paper-status", {
-      status: "generating",
-      assignmentId,
-    });
-
-    try {
-
-      // Fake AI delay
-      await new Promise((resolve) =>
-        setTimeout(resolve, 3000)
-      );
-
-      // Random question generation
-      const sampleQuestions = [
-        "Define Force",
-        "What is Newton's First Law?",
-        "Explain gravity",
-        "What is friction?",
-        "State Ohm's Law",
-        "Define acceleration",
-        "What is momentum?",
-        "Explain kinetic energy",
-      ];
-
-      const randomQuestion =
-        sampleQuestions[
-          Math.floor(
-            Math.random() * sampleQuestions.length
-          )
-        ];
-
-      const generatedPaper = {
-        sections: [
-          {
-            title: "Section A",
-            difficulty: "Easy",
-            questions: [
-              {
-                question: randomQuestion,
-                marks: 2,
-              },
-            ],
-          },
-        ],
-      };
-
-      // ✅ Save generated paper in MongoDB
-      await Assignment.findByIdAndUpdate(
-        assignmentId,
-        {
-          generatedPaper,
-          status: "completed",
-        }
-      );
-
-      console.log("✅ Paper Generated");
-
-      // ✅ Emit completed status
-      getIO().emit("paper-status", {
-        status: "completed",
-        assignmentId,
-      });
-
-      return {
-        success: true,
-        paper: generatedPaper,
-      };
-
-    } catch (error) {
-
-      console.error("❌ Worker Error:", error);
-
-      // ❌ Update failed status
-      await Assignment.findByIdAndUpdate(
-        assignmentId,
-        {
-          status: "failed",
-        }
-      );
-
-      // ❌ Emit failed status
-      getIO().emit("paper-status", {
-        status: "failed",
-        assignmentId,
-      });
-
-      throw error;
-    }
-  },
-
-  {
+/** The arguments are for tests: a fake generator, and shorter crash timings. */
+export function startPaperWorker(
+  generate: Deps["generate"] = (request) => generatePaper(request),
+  options: Partial<WorkerOptions> = {}
+) {
+  const deps: Deps = {
+    // questionTypes were validated by assignmentInputSchema when saved
+    load: async (id) => (await Assignment.findById(id).lean()) as PaperRequest | null,
+    save: saveForJob,
+    // Counted here, so every attempt counts, whether or not it succeeds.
+    generate: async (request) => {
+      await reserveDailyCall(redisConnection);
+      return generate(request);
+    },
+    publish: (event) => publishPaperEvent(redisConnection, event),
+  };
+  const worker = new Worker<PaperJobData>(QUEUE_NAME, (job) => processPaperJob(job, deps), {
     connection: redisConnection,
-  }
-);
+    concurrency: 2,
+    settings: { backoffStrategy: retryDelay },
+    ...options,
+  });
 
-console.log("🚀 Worker Started");
+  // If a worker dies mid-job, BullMQ reruns the job once and then fails it here,
+  // without calling processPaperJob, so this is the only place to record it.
+  worker.on("failed", (job) => {
+    if (!job?.finishedOn) return; // it will be retried
+    report(job, deps, { status: "failed" }).catch((error) =>
+      console.error(`Job ${job.id}: could not record "failed"`, error)
+    );
+  });
+  worker.on("error", (error) => console.error("Worker error:", error));
+  console.log("Paper worker started");
+  return worker;
+}

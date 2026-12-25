@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import NavItem from "./nav-item";
 import Link from "next/link";
@@ -81,24 +80,6 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
       {/* Bottom Section */}
       <div className="space-y-4">
         <NavItem icon={<Settings size={18} />} label="Settings" />
-
-        {/* Bottom School Card */}
-        <div className="rounded-2xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-100 dark:border-zinc-800/80 p-3.5 flex items-center gap-3 shadow-sm">
-          <Avatar className="h-8 w-8">
-            <AvatarFallback className="bg-orange-100 text-orange-600 dark:bg-orange-500/20 dark:text-orange-400 text-xs font-bold">
-              DPS
-            </AvatarFallback>
-          </Avatar>
-
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
-              Delhi Public School
-            </p>
-            <p className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
-              Bokaro Steel City
-            </p>
-          </div>
-        </div>
       </div>
     </div>
   );
