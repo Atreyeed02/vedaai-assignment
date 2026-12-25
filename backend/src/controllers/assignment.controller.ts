@@ -1,27 +1,26 @@
 import { Request, Response } from "express";
 import Assignment from "../models/Assignment";
-import { paperQueue } from "../queues/paperQueue";
+import { assignmentInputSchema } from "../ai/paperSchema";
+import { enqueuePaper } from "../queues/paperQueue";
 
 export const createAssignment = async (
   req: Request,
   res: Response
 ) => {
-  // console.log("[TEMPORARY DEBUG] backend controller hit: createAssignment");
-  try {
-    const assignment = await Assignment.create(req.body);
-      
+  const input = assignmentInputSchema.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({
+      success: false,
+      message: input.error.issues
+        .map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`)
+        .join("; "),
+    });
+    return;
+  }
 
-    // Trigger paper generation job on BullMQ
-    const job = await paperQueue.add(
-      "generate-paper",
-      {
-        assignmentId: assignment._id,
-        title: assignment.title,
-        instructions: assignment.instructions,
-        questionTypes: assignment.questionTypes,
-      }
-    );
-    // console.log("[TEMPORARY DEBUG] queue job added:", job.id);
+  try {
+    const assignment = await Assignment.create(input.data);
+    const job = await enqueuePaper(String(assignment._id));
 
     res.status(201).json({
       success: true,
@@ -29,11 +28,10 @@ export const createAssignment = async (
       jobId: job.id,
     });
   } catch (error) {
-    console.error("[TEMPORARY DEBUG] Failed to create assignment:", error);
+    console.error("Failed to create assignment:", error);
     res.status(500).json({
       success: false,
       message: "Failed to create assignment",
-      error: error instanceof Error ? error.message : String(error),
     });
   }
 };

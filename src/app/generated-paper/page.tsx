@@ -11,6 +11,7 @@ import { socket } from "@/lib/socket";
 // TYPES
 type Question = {
   question: string;
+  options?: string[];
   marks: number;
 };
 
@@ -86,92 +87,48 @@ export default function GeneratedPaperPage() {
     }
   }, []);
 
-  // SOCKET REALTIME UPDATES
+  // LIVE STATUS
   useEffect(() => {
     if (!jobId) return;
 
-    socket.connect();
+    let active = true;
 
-    socket.on("paper-status", (data) => {
-      console.log("Socket Update:", data);
-
-      setStatus(data.status);
-
-      if (data.jobId !== jobId) return;
-
-      if (data.status === "completed") {
-        if (data.paper) {
-          setPaper(data.paper);
-        }
-
-        setGenerating(false);
-      }
-
-      if (data.status === "failed") {
-        setGenerating(false);
-      }
-    });
-
-    return () => {
-      socket.off("paper-status");
+    const show = (next: string, nextPaper?: Paper) => {
+      setStatus(next);
+      if (next === "completed" && nextPaper) setPaper(nextPaper);
+      setGenerating(next !== "completed" && next !== "failed");
     };
-  }, [jobId]);
 
-  // POLLING FALLBACK
-  useEffect(() => {
-    if (!jobId) return;
+    const onStatus = (event: {
+      jobId: string;
+      status: string;
+      paper?: Paper;
+    }) => {
+      if (event.jobId === jobId) show(event.status, event.paper);
+    };
 
-    let intervalId: ReturnType<typeof setInterval>;
-
-    const checkStatus = async () => {
+    // Runs on every (re)connect: join first, then fetch, so an update sent
+    // while the browser was offline is not missed.
+    const watch = async () => {
       try {
-        const response = await api.get(
-          `/paper/status/${jobId}`
-        );
-
-        const data = response.data;
-
-        if (data.success) {
-          if (data.state === "completed") {
-            if (data.result?.paper) {
-              setPaper(data.result.paper);
-            }
-
-            setStatus("completed");
-
-            setGenerating(false);
-
-            clearInterval(intervalId);
-          }
-
-          if (data.state === "failed") {
-            setStatus("failed");
-
-            setGenerating(false);
-
-            clearInterval(intervalId);
-          }
-        }
+        await socket.emitWithAck("watch-job", jobId);
+        const { data } = await api.get(`/paper/status/${jobId}`);
+        if (active) show(data.status, data.paper);
       } catch (error) {
-        console.error("Polling Error:", error);
-
-        setStatus("failed");
-
-        setGenerating(false);
-
-        clearInterval(intervalId);
+        console.error("Could not load the job status:", error);
+        if (active) show("failed");
       }
     };
 
-    checkStatus();
-
-    intervalId = setInterval(
-      checkStatus,
-      3000
-    );
+    socket.on("paper-status", onStatus);
+    socket.on("connect", watch);
+    if (socket.connected) watch();
+    else socket.connect();
 
     return () => {
-      clearInterval(intervalId);
+      active = false;
+      socket.off("paper-status", onStatus);
+      socket.off("connect", watch);
     };
   }, [jobId]);
 
@@ -255,7 +212,6 @@ const downloadPDF = () => {
         setJobId(response.data.jobId);
       }
 
-      setStatus("generating");
     }
 
   } catch (error) {
@@ -320,13 +276,6 @@ const downloadPDF = () => {
                 </button>
               </div>
             </div>
-          </div>
-
-          {/* STATUS */}
-          <div className="mb-4">
-            <p className="text-lg font-semibold text-white">
-              Status: {status}
-            </p>
           </div>
 
           {/* PAPER */}
@@ -427,6 +376,14 @@ const downloadPDF = () => {
                                     </span>
 
                                     {q.question}
+
+                                    {q.options && q.options.length > 0 && (
+                                      <ol className="mt-2 ml-8 list-[upper-alpha] space-y-1">
+                                        {q.options.map((option, i) => (
+                                          <li key={i}>{option}</li>
+                                        ))}
+                                      </ol>
+                                    )}
                                   </div>
 
                                   <div className="font-bold whitespace-nowrap">

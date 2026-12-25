@@ -1,63 +1,57 @@
 import express from "express";
-import { paperQueue } from "../queues/paperQueue";
-import { Job } from "bullmq";
+
+import { generationLimit } from "../middleware/generationLimit";
+import { enqueuePaper, paperQueue } from "../queues/paperQueue";
 
 const router = express.Router();
 
-router.post("/regenerate", async (req, res) => {
+// BullMQ's job states, in the words the frontend shows.
+const STATUS: Record<string, string> = {
+  waiting: "queued",
+  prioritized: "queued",
+  active: "generating",
+  delayed: "retrying", // jobs are only ever delayed by a retry's backoff
+  completed: "completed",
+  failed: "failed",
+};
+
+router.post("/regenerate", generationLimit, async (req, res) => {
+  const previousId = req.body?.jobId;
+  if (typeof previousId !== "string") {
+    res.status(400).json({ success: false, message: "jobId is required" });
+    return;
+  }
+
   try {
-
-    const job = await paperQueue.add(
-      "generate-paper",
-      {
-        subject: "Science",
-      }
-    );
-
-    res.json({
-      success: true,
-      jobId: job.id,
-    });
-
+    const previous = await paperQueue.getJob(previousId);
+    if (!previous) {
+      res.status(404).json({ success: false, message: "Job not found" });
+      return;
+    }
+    const job = await enqueuePaper(previous.data.assignmentId);
+    res.json({ success: true, jobId: job.id });
   } catch (error) {
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to regenerate paper",
-      error:
-        error instanceof Error
-          ? error.message
-          : String(error),
-    });
+    console.error("Failed to regenerate paper:", error);
+    res.status(500).json({ success: false, message: "Failed to regenerate paper" });
   }
 });
 
 router.get("/status/:jobId", async (req, res) => {
   try {
-    const { jobId } = req.params;
-    const job = await Job.fromId(paperQueue, jobId);
-
+    const job = await paperQueue.getJob(req.params.jobId);
     if (!job) {
-      return res.status(404).json({
-        success: false,
-        message: "Job not found",
-      });
+      res.status(404).json({ success: false, message: "Job not found" });
+      return;
     }
-
     const state = await job.getState();
-    const result = job.returnvalue;
-
     res.json({
       success: true,
-      state,
-      result,
+      status: STATUS[state] ?? "queued",
+      paper: job.returnvalue?.paper,
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: "Failed to get job status",
-      error: error instanceof Error ? error.message : String(error),
-    });
+    console.error("Failed to get job status:", error);
+    res.status(500).json({ success: false, message: "Failed to get job status" });
   }
 });
 

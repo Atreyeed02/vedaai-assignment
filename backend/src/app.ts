@@ -6,6 +6,9 @@ import assignmentRoutes from "./routes/assignment.routes";
 
 const app = express();
 
+// One proxy (Render) sits in front, so req.ip is the client, not the proxy.
+app.set("trust proxy", 1);
+
 app.use(cors());
 app.use(express.json());
 

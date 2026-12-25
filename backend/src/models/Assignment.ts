@@ -35,6 +35,17 @@ const AssignmentSchema = new mongoose.Schema(
     },
 
     questionTypes: [QuestionTypeSchema],
+
+    // Without these two, Mongoose drops the fields from every update.
+    status: {
+      type: String,
+      enum: ["queued", "generating", "retrying", "completed", "failed"],
+      default: "queued",
+    },
+
+    generatedPaper: {
+      type: mongoose.Schema.Types.Mixed,
+    },
   },
   {
     timestamps: true,

@@ -1,0 +1,23 @@
+# API and worker as separate processes: cp backend/.env.example backend/.env,
+# add ANTHROPIC_API_KEY, then `docker compose up --build`.
+x-backend: &backend
+  build: ./backend
+  env_file: ./backend/.env
+  depends_on: [mongo, redis]
+
+services:
+  api:
+    <<: *backend
+    environment: &env
+      MONGO_URI: mongodb://mongo:27017/vedaai
+      REDIS_URL: redis://redis:6379
+      RUN_WORKER: "false"
+    ports: ["5000:5000"]
+  worker:
+    <<: *backend
+    environment: *env
+    command: ["node", "dist/worker.js"]
+  mongo:
+    image: mongo:8
+  redis:
+    image: redis:7
