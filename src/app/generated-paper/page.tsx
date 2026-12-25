@@ -270,6 +270,12 @@ const downloadPDF = () => {
   )}
   {notice && <p className="mt-2 text-red-400">{notice}</p>}
 </div>
+          {/* Outside #paper, so it is never printed. */}
+          {finished && paper && (
+            <p className="max-w-4xl mx-auto mb-4 border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+              AI-generated. Check every question before using it.
+            </p>
+          )}
           <div
             id="paper"
             className="max-w-4xl mx-auto bg-white text-black p-10 shadow-2xl"
